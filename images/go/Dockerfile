@@ -5,7 +5,7 @@
 # à la cible base ; en dehors de bake, le fournir avec
 # --build-context base=docker-image://ghcr.io/unpoiltefal/night-shift:<version>.
 
-FROM golang:1.27.3-trixie@sha256:af1bfc2614ebb1dbd31af514b78740fd678850e76498762b425ecee4c5c6ea80 AS go
+FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS go
 
 FROM base
 COPY --from=go /usr/local/go /usr/local/go
