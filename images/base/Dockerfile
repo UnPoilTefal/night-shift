@@ -43,7 +43,7 @@ RUN echo "$(grep " gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz$" /tmp/checksums.
 
 FROM node:26.12.1-trixie-slim@sha256:94816674c62774da0d099a947bf4613b9e1972a2733abd0d0cd80e795f8411d0
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.311
+ARG CLAUDE_CODE_VERSION=2.1.352
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates git make \
 	&& rm -rf /var/lib/apt/lists/*
