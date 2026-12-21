@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>UnPoilTefal/renovate-config", "customManagers:dockerfileVersions"],
+  "extends": ["github>UnPoilTefal/renovate-config", "github>UnPoilTefal/renovate-config:automerge-niveau-a", "customManagers:dockerfileVersions"],
   "ignorePaths": [
     "**/node_modules/**",
     "**/bower_components/**",
