@@ -11,5 +11,20 @@
     "**/tests/**",
     "**/__fixtures__/**",
     "**/testdata/**"
+  ],
+  "packageRules": [
+    {
+      "description": "k8s.io et controller-runtime : patchs et mineures dans deux PR distinctes, pour que les correctifs passent sans attendre la mineure suivante (#168)",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go", "sigs.k8s.io/controller-runtime"],
+      "separateMinorPatch": true
+    },
+    {
+      "description": "Hors du groupe « modules Go (non majeurs) » : une mineure de k8s.io ne compile qu'avec la version de controller-runtime construite dessus. Sa PR reste rouge jusqu'à la sortie de celle-ci, sans bloquer les autres modules. Règle séparée : Renovate refuse separateMinorPatch à côté de matchUpdateTypes.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go", "sigs.k8s.io/controller-runtime"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "k8s.io et controller-runtime"
+    }
   ]
 }
