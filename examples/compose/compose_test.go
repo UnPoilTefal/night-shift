@@ -29,13 +29,17 @@ func TestExampleKeepsEveryGuarantee(t *testing.T) {
 
 func TestTheDocumentedGatewayExceptionIsAdmitted(t *testing.T) {
 	ex := load(t)
-	squidReplace("http_access deny private_dst",
-		"acl llm_gateway_name dstdomain llm.internal.example\nacl llm_gateway_addr dst 10.20.30.40/32\n"+
-			"http_access allow CONNECT SSL_ports llm_gateway_name llm_gateway_addr\nhttp_access deny private_dst")(&ex)
+	documentedGateway(&ex)
+	setSvc("proxy", "extra_hosts", []any{"llm.internal.example:10.20.30.40"})(&ex)
 	if v := check(ex); len(v) > 0 {
 		t.Fatalf("l'exception documentée (docs/compose.md) est refusée :\n%s", strings.Join(v, "\n"))
 	}
 }
+
+// documentedGateway ajoute à squid.conf l'exception de docs/compose.md.
+var documentedGateway = squidReplace("http_access deny private_dst",
+	"acl llm_gateway_name dstdomain -n llm.internal.example\nacl llm_gateway_addr dst 10.20.30.40/32\n"+
+		"http_access allow CONNECT SSL_ports llm_gateway_name llm_gateway_addr\nhttp_access deny private_dst")
 
 // mutation modifie une copie de l'exemple ; want est un fragment de la
 // règle qui doit alors être enfreinte.
@@ -130,12 +134,23 @@ func TestEachRuleFailsWhenBroken(t *testing.T) {
 		{"plages privées après les listes", squidReplace("http_access deny private_dst\nhttp_access allow model\n", "http_access allow model\nhttp_access deny private_dst\n"), "plages privées"},
 		{"plage privée manquante", squidReplace("10.0.0.0/8 ", ""), "private_dst sans 10.0.0.0/8"},
 		{"allow all", squidReplace("http_access deny all", "http_access allow all"), "deny all doit être la dernière"},
+		{"model sans -n", squidReplace("acl model dstdomain -n ", "acl model dstdomain "), "acl model : dstdomain -n"},
+		{"toolchain sans -n", squidReplace("acl toolchain dstdomain -n ", "acl toolchain dstdomain "), "acl toolchain : dstdomain -n"},
+		{"passerelle sans -n", func(ex *example) {
+			documentedGateway(ex)
+			squidReplace("\nacl llm_gateway_name dstdomain -n ", "\nacl llm_gateway_name dstdomain ")(ex)
+		}, "acl llm_gateway_name : dstdomain -n"},
+		{"passerelle non épinglée", documentedGateway, "extra_hosts doit épingler"},
+		{"passerelle épinglée ailleurs", func(ex *example) {
+			documentedGateway(ex)
+			setSvc("proxy", "extra_hosts", []any{"llm.internal.example:10.20.30.99"})(ex)
+		}, "extra_hosts doit épingler"},
 		{"cache", squidReplace("cache deny all", "cache allow all"), "cache deny all"},
 		{"deux exceptions privées", squidReplace("http_access deny private_dst",
-			"acl gw dstdomain llm.example\nacl gwip dst 10.0.0.1/32\nhttp_access allow CONNECT SSL_ports gw gwip\nhttp_access allow CONNECT SSL_ports gw gwip\nhttp_access deny private_dst"), "plages privées"},
+			"acl gw dstdomain -n llm.example\nacl gwip dst 10.0.0.1/32\nhttp_access allow CONNECT SSL_ports gw gwip\nhttp_access allow CONNECT SSL_ports gw gwip\nhttp_access deny private_dst"), "plages privées"},
 		{"exception sans adresse", squidReplace("http_access deny private_dst",
-			"acl gw dstdomain llm.example\nacl gwnet dst 10.0.0.0/8\nhttp_access allow CONNECT SSL_ports gw gwnet\nhttp_access deny private_dst"), "adresse exacte"},
-		{"liste hors allowlist", squidReplace("http_access allow toolchain", "http_access allow toolchain\nacl any_domain dstdomain .example.com\nhttp_access allow any_domain"), "attendu allow d'une liste"},
+			"acl gw dstdomain -n llm.example\nacl gwnet dst 10.0.0.0/8\nhttp_access allow CONNECT SSL_ports gw gwnet\nhttp_access deny private_dst"), "adresse exacte"},
+		{"liste hors allowlist", squidReplace("http_access allow toolchain", "http_access allow toolchain\nacl any_domain dstdomain -n .example.com\nhttp_access allow any_domain"), "attendu allow d'une liste"},
 		{"domaine de premier niveau", func(ex *example) { ex.lists["toolchain.txt"] += ".com\n" }, "premier niveau"},
 		{"domaine de forge", func(ex *example) { ex.lists["model.txt"] += "api.github.com\n" }, "domaine de forge"},
 	} {

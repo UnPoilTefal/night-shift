@@ -246,6 +246,8 @@ services:
     cap_add: [SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     networks: [agent-net, trusted-net]
+    # Passerelle LLM privée (squid.conf) : son nom épinglé à sa seule adresse.
+    # extra_hosts: ["llm.internal.example:10.20.30.40"]
     volumes:
       - ./squid.conf:/etc/squid/squid.conf:ro
       - ./allowlist:/etc/squid/allowlist:ro

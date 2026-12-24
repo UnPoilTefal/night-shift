@@ -258,6 +258,7 @@ func check(ex example) []string {
 	v = append(v, checkTrusted(ex)...)
 	v = append(v, checkNetworks(ex)...)
 	v = append(v, checkSquid(ex.squid)...)
+	v = append(v, checkGatewayPin(ex)...)
 	v = append(v, checkLists(ex.lists)...)
 	return v
 }
@@ -524,7 +525,15 @@ func checkSquid(conf string) []string {
 				fail("squid.conf : acl incomplète %v", r)
 				continue
 			}
-			acls[r[1]] = append(acls[r[1]], r[3:]...)
+			values := r[3:]
+			if r[2] == "dstdomain" {
+				if values[0] != "-n" || len(values) < 2 {
+					fail("squid.conf : acl %s : dstdomain -n attendu, sans lui le DNS inverse d'une adresse la fait passer pour un nom admis", r[1])
+				} else {
+					values = values[1:]
+				}
+			}
+			acls[r[1]] = append(acls[r[1]], values...)
 			aclType[r[1]] = r[2]
 		case "http_access":
 			access = append(access, r[1:])
@@ -612,6 +621,53 @@ func squidContains(conf, rule string) bool {
 		}
 	}
 	return false
+}
+
+// checkGatewayPin exige, pour l'exception d'une passerelle privée, que son
+// nom soit épinglé à son adresse dans le proxy : l'acl dst admet un nom dès
+// qu'une de ses adresses est la bonne.
+func checkGatewayPin(ex example) []string {
+	acls := map[string][]string{}
+	aclType := map[string]string{}
+	var v []string
+	for _, r := range squidRules(ex.squid) {
+		switch {
+		case r[0] == "acl" && len(r) >= 4:
+			acls[r[1]] = append(acls[r[1]], r[len(r)-1])
+			aclType[r[1]] = r[2]
+		case r[0] == "http_access" && len(r) > 2 && r[1] == "allow":
+			var name, addr string
+			for _, t := range r[2:] {
+				switch aclType[t] {
+				case "dstdomain":
+					name = firstOf(acls[t])
+				case "dst":
+					addr, _, _ = strings.Cut(firstOf(acls[t]), "/")
+				}
+			}
+			if name == "" || addr == "" {
+				continue
+			}
+			var pins []string
+			hosts := ex.service("proxy")["extra_hosts"]
+			for _, h := range asList(hosts) {
+				s := fmt.Sprint(h)
+				i := strings.IndexAny(s, "=:")
+				if i >= 0 && strings.EqualFold(s[:i], name) {
+					pins = append(pins, strings.Trim(s[i+1:], "[]"))
+				}
+			}
+			for h, a := range asMap(hosts) {
+				if strings.EqualFold(h, name) {
+					pins = append(pins, fmt.Sprint(a))
+				}
+			}
+			if !slices.Equal(pins, []string{addr}) {
+				v = append(v, fmt.Sprintf("proxy : extra_hosts doit épingler %s à la seule adresse %s", name, addr))
+			}
+		}
+	}
+	return v
 }
 
 // privateException juge l'exception d'une passerelle LLM privée : elle
