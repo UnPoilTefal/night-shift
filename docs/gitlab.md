@@ -59,6 +59,7 @@ Forbid `.gitlab-ci.yml` and every file it includes locally (`include: local:`, o
 
 - `select` and both `publish` steps reach the instance over HTTPS (API and git), and `publish` reaches `discord.com` when the Discord webhook is set.
 - The agent steps reach the model provider's API and the registries of the repository's toolchain, through the allow-list proxy. They **never** need the GitLab instance: leave it out of their allow-list.
+- That proxy must judge the name the client asks for, never the reverse DNS of a requested address: whoever controls the reverse zone would pass it off as a listed domain. With Squid, put `-n` on every `dstdomain` ACL.
 
 ## Internal certificate authority
 
