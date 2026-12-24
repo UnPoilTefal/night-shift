@@ -135,6 +135,12 @@ For a repository in another language, put that language's registries in `toolcha
 - a whole top-level domain (`.com`);
 - any forge domain (`github.com`, `gitlab.com`…), because the agent never talks to the forge.
 
+A domain matches the name the agent asks for, never the reverse DNS of an address: every `dstdomain` ACL carries `-n`. Without it, Squid looks up the name of a requested address, and whoever controls that reverse zone can pass it off as a listed domain. The static test refuses an ACL without `-n`. The [proxy test](../test/compose/proxy_test.go) runs this `squid.conf` against a fake DNS, without Internet access; it needs Docker Engine 28 or later:
+
+```sh
+go test -tags=compose ./test/compose/ -run TestProxy -v -count=1
+```
+
 The agents' `GOPROXY` has no `direct` fallback, so a module the Go proxy lacks fails instead of reaching its origin repository.
 
 Which hosts `claude -p` reaches with a subscription token beyond `api.anthropic.com` has not been checked yet. If a pass fails on a refused `CONNECT`, the proxy logs show the domain: `docker compose logs proxy | grep TCP_DENIED`.
@@ -144,12 +150,20 @@ Which hosts `claude -p` reaches with a subscription token beyond `api.anthropic.
 The proxy refuses private and reserved address ranges before any allow rule, so an allowed name that resolves to your local network leads nowhere. A private LLM gateway gets **one** exception, which requires both its exact domain and its exact address. Add it to `squid.conf` just before `http_access deny private_dst`, as the commented template there shows:
 
 ```
-acl llm_gateway_name dstdomain llm.internal.example
+acl llm_gateway_name dstdomain -n llm.internal.example
 acl llm_gateway_addr dst 10.20.30.40/32
 http_access allow CONNECT SSL_ports llm_gateway_name llm_gateway_addr
 ```
 
-This is the only change to `squid.conf` that the static test accepts: a single exception, with one exact domain and one `/32` or `/128` address.
+Then pin that name to that address on the `proxy` service, in `compose.yaml`:
+
+```yaml
+    extra_hosts: ["llm.internal.example:10.20.30.40"]
+```
+
+The pin is required. Squid's `dst` ACL accepts a name as soon as **one** of its addresses matches, and Squid may then connect to another one. With the pin, the proxy knows a single address for the name, whatever DNS answers.
+
+This is the only change to `squid.conf` that the static test accepts: a single exception, with one exact domain, one `/32` or `/128` address, and the matching pin.
 
 ## Docker Desktop
 
