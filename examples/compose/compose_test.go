@@ -151,6 +151,11 @@ func TestEachRuleFailsWhenBroken(t *testing.T) {
 		{"exception sans adresse", squidReplace("http_access deny private_dst",
 			"acl gw dstdomain -n llm.example\nacl gwnet dst 10.0.0.0/8\nhttp_access allow CONNECT SSL_ports gw gwnet\nhttp_access deny private_dst"), "adresse exacte"},
 		{"liste hors allowlist", squidReplace("http_access allow toolchain", "http_access allow toolchain\nacl any_domain dstdomain -n .example.com\nhttp_access allow any_domain"), "attendu allow d'une liste"},
+		{"hosts_file", squidReplace("cache deny all", "cache deny all\nhosts_file none"), "directive hosts_file interdite"},
+		{"réécriture d'URL", squidReplace("cache deny all", "cache deny all\nurl_rewrite_program /bin/rewrite"), "directive url_rewrite_program interdite"},
+		{"valeur en plus sur model", squidReplace("http_access deny !CONNECT", "acl model dstdomain -n .evil.example\nhttp_access deny !CONNECT"), "acl model : la seule valeur"},
+		{"valeur en plus sur toolchain", squidReplace(`allowlist/toolchain.txt"`, `allowlist/toolchain.txt" .evil.example`), "acl toolchain : la seule valeur"},
+		{"autre acl d'autorisation", squidReplace("http_access allow toolchain", "http_access allow toolchain\nacl extra dstdomain -n \"/etc/squid/allowlist/extra.list\"\nhttp_access allow extra"), "attendu allow d'une liste"},
 		{"domaine de premier niveau", func(ex *example) { ex.lists["toolchain.txt"] += ".com\n" }, "premier niveau"},
 		{"domaine de forge", func(ex *example) { ex.lists["model.txt"] += "api.github.com\n" }, "domaine de forge"},
 	} {

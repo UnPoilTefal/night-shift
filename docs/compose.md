@@ -111,6 +111,32 @@ docker compose exec control night-shift control trigger
 
 Requests received while a pass is running merge into a single waiting pass. Only one pass runs at a time, and the watchdog (2 hours in the example) closes a stuck pass so the next one can start.
 
+## Updating
+
+Squid reads `squid.conf` and the allow-lists when it starts. They are mounted files, so Compose does not see their content change: **`docker compose up -d` alone leaves a running proxy on its old configuration**, with no sign of it. Recreate the proxy after every change to `squid.conf` or to a list, whether the change comes from a newer version of the example or from you. Do it when no pass is running: it cuts the agents' open tunnels.
+
+To update an existing stack:
+
+1. Bring `compose.yaml` and `squid.conf` up to date in your copy, keeping your `.env`, `secrets/`, `allowlist/` and your own changes.
+2. If you added a [private LLM gateway](#private-llm-gateway), check its exception: its `dstdomain` ACL needs `-n`, and its name must be pinned with `extra_hosts`. A merge can keep an older exception, with neither, without any conflict.
+3. Apply the changes, then recreate the proxy:
+
+   ```sh
+   docker compose up -d
+   docker compose up -d --force-recreate --no-deps proxy
+   ```
+
+4. Check that the proxy started after your change, and read the file it mounts:
+
+   ```sh
+   docker compose ps proxy
+   docker compose exec proxy grep '^acl .* dstdomain' /etc/squid/squid.conf
+   ```
+
+   `STATUS` must show a start later than your change, and every line must read `dstdomain -n`. Squid reads its files at start only, so both together show what it has loaded.
+
+If your copy lives in a checkout of this repository, `go test ./examples/compose/` also runs the static test on your files.
+
 ## History
 
 `control` keeps a record of each closed pass in the `history` volume: tickets with their outcome, repositories left out and detailed incidents. The record never leaves the host. The digest on the forge only counts incidents. History and archived transcripts are purged after 30 days.
@@ -125,7 +151,7 @@ The routes are in [`docs/control.md`](control.md).
 
 ## Adapting the allow-lists
 
-The proxy configuration, [`squid.conf`](../examples/compose/squid.conf), is frozen. Only the lists in [`allowlist/`](../examples/compose/allowlist/) change, one domain per line:
+The proxy configuration, [`squid.conf`](../examples/compose/squid.conf), is frozen. Only the lists in [`allowlist/`](../examples/compose/allowlist/) change, one domain per line, and the proxy must then be [recreated](#updating):
 
 - `model.txt`: the model provider, `api.anthropic.com`;
 - `toolchain.txt`: the agent's package registries, `proxy.golang.org` and `sum.golang.org` for Go.
@@ -134,6 +160,8 @@ For a repository in another language, put that language's registries in `toolcha
 
 - a whole top-level domain (`.com`);
 - any forge domain (`github.com`, `gitlab.com`…), because the agent never talks to the forge.
+
+In `squid.conf`, it also refuses any directive other than those the example uses, any other value on the `model` and `toolchain` ACLs, and any `allow` rule for another list.
 
 A domain matches the name the agent asks for, never the reverse DNS of an address: every `dstdomain` ACL carries `-n`. Without it, Squid looks up the name of a requested address, and whoever controls that reverse zone can pass it off as a listed domain. The static test refuses an ACL without `-n`. The [proxy test](../test/compose/proxy_test.go) runs this `squid.conf` against a fake DNS, without Internet access; it needs Docker Engine 28 or later:
 
@@ -163,7 +191,7 @@ Then pin that name to that address on the `proxy` service, in `compose.yaml`:
 
 The pin is required. Squid's `dst` ACL accepts a name as soon as **one** of its addresses matches, and Squid may then connect to another one. With the pin, the proxy knows a single address for the name, whatever DNS answers.
 
-This is the only change to `squid.conf` that the static test accepts: a single exception, with one exact domain, one `/32` or `/128` address, and the matching pin.
+Then [recreate the proxy](#updating). Besides `allow model` and `allow toolchain`, this is the only `allow` rule the static test accepts: a single exception, with one exact domain, one `/32` or `/128` address, and the matching pin.
 
 ## Docker Desktop
 

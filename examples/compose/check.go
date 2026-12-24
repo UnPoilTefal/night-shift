@@ -509,6 +509,15 @@ func squidRules(conf string) [][]string {
 	return out
 }
 
+// squidDirectives est la liste fermée des directives de squid.conf : toute
+// autre est refusée, faute de savoir ce qu'elle affaiblit (hosts_file annule
+// l'épinglage d'une passerelle, url_rewrite_program change la destination).
+var squidDirectives = []string{"http_port", "acl", "http_access", "cache", "pinger_enable", "access_log", "cache_log", "pid_filename", "coredump_dir"}
+
+// listACLs sont les seules acl que http_access autorise après le refus des
+// plages privées : chacune lit son fichier d'allowlist/, et rien d'autre.
+var listACLs = []string{"model", "toolchain"}
+
 // privateRanges doivent toutes figurer dans l'ACL private_dst.
 var privateRanges = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10"}
 
@@ -519,6 +528,10 @@ func checkSquid(conf string) []string {
 	aclType := map[string]string{}
 	var access [][]string
 	for _, r := range squidRules(conf) {
+		if !slices.Contains(squidDirectives, r[0]) {
+			fail("squid.conf : directive %s interdite", r[0])
+			continue
+		}
 		switch r[0] {
 		case "acl":
 			if len(r) < 4 {
@@ -545,8 +558,12 @@ func checkSquid(conf string) []string {
 			if strings.Join(r[1:], " ") != "deny all" {
 				fail("squid.conf : cache deny all attendu")
 			}
-		case "cache_dir", "ssl_bump", "https_port", "tcp_outgoing_address", "never_direct", "cache_peer", "include":
-			fail("squid.conf : directive %s interdite", r[0])
+		}
+	}
+	for _, name := range listACLs {
+		file := `"/etc/squid/allowlist/` + name + `.txt"`
+		if aclType[name] != "dstdomain" || !slices.Equal(acls[name], []string{file}) {
+			fail("squid.conf : acl %s : la seule valeur %s est attendue", name, file)
 		}
 	}
 	if !slices.Equal(acls["SSL_ports"], []string{"443"}) || aclType["SSL_ports"] != "port" {
@@ -595,7 +612,7 @@ func checkSquid(conf string) []string {
 		return v
 	}
 	for _, r := range access[i+1 : len(access)-1] {
-		if len(r) != 2 || r[0] != "allow" || aclType[r[1]] != "dstdomain" || !strings.HasPrefix(firstOf(acls[r[1]]), `"/etc/squid/allowlist/`) {
+		if len(r) != 2 || r[0] != "allow" || !slices.Contains(listACLs, r[1]) {
 			fail("squid.conf : règle %q, attendu allow d'une liste d'allowlist/", line(r))
 		}
 	}
