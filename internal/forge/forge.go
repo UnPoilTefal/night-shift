@@ -7,6 +7,7 @@ package forge
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -189,6 +190,10 @@ func (c Check) Quote(indent string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// ErrLabelNotSet : la source a ouvert l'issue sans le label demandé.
+// Recommencer en ouvrirait une autre.
+var ErrLabelNotSet = errors.New("sans le label")
 
 // TicketSource est le contrat qu'une passe attend d'une source de tickets.
 type TicketSource interface {

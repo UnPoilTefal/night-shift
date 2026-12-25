@@ -25,6 +25,14 @@ const indent = "    "
 
 const redacted = "[retenu]"
 
+// withheld est la phrase d'un commentaire qui ne recopie rien de l'enquête.
+const withheld = "Le rapport n'est pas recopié ici, parce que le ticket est confié à une passe : il reste dans le fichier de l'exécution."
+
+// ansi reconnaît une séquence d'échappement entière, couleur (CSI) ou titre
+// de terminal (OSC). Une séquence incomplète ne perd que ses caractères de
+// contrôle.
+var ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)`)
+
 // markerLine est la première ligne d'un ticket ou d'un commentaire de la
 // publication. Elle ne se reconnaît qu'en début de ligne : tout ce qui est
 // cité est indenté, et ne peut donc pas l'imiter.
@@ -60,9 +68,22 @@ func (c checker) screen(in Input) content {
 		failure: in.Failure, alert: in.Alert, report: in.Report, cut: in.Cut,
 	}
 	out.held = slices.Clone(c.unusable)
+	// Un identifiant peut être réparti entre une clé, ou les clés mises bout
+	// à bout, et la révision, dans un ordre ou dans l'autre.
+	joined := strings.Join(in.Keys, "")
+	split := c.across(joined, in.AgentConfig)
+	splitKey := make([]bool, len(in.Keys))
+	for i, k := range in.Keys {
+		names := c.across(k, in.AgentConfig)
+		splitKey[i] = len(names) > 0
+		split = append(split, names...)
+	}
 	leaked := c.found(append(slices.Clone(in.Keys), out.config, in.Failure, in.Alert, in.Report)...)
-	for _, name := range leaked {
-		out.held = append(out.held, fmt.Sprintf("il contient la valeur de l'identifiant « %s »", name))
+	for _, name := range append(leaked, split...) {
+		reason := fmt.Sprintf("il contient la valeur de l'identifiant « %s »", name)
+		if !slices.Contains(out.held, reason) {
+			out.held = append(out.held, reason)
+		}
 	}
 	if len(out.held) == 0 {
 		return out
@@ -70,16 +91,22 @@ func (c checker) screen(in Input) content {
 	// Rien de ce que l'enquête a écrit librement ne sort, ni la raison de son
 	// échec.
 	out.failure, out.alert, out.report, out.cut = "", "", "", false
-	if len(c.found(out.config)) > 0 {
+	if len(split) > 0 || len(c.found(out.config)) > 0 {
 		out.config = redacted
 	}
-	spread := len(c.found(strings.Join(out.keys, ""))) > 0
+	spread := len(c.found(joined)) > 0 || len(c.across(joined, in.AgentConfig)) > 0
 	for i, k := range out.keys {
-		if spread || len(c.found(k)) > 0 {
+		if spread || splitKey[i] || len(c.found(k)) > 0 {
 			out.keys[i] = redacted
 		}
 	}
 	return out
+}
+
+// across rend les identifiants que a et b ne portent qu'ensemble.
+func (c checker) across(a, b string) []string {
+	alone := append(c.found(a), c.found(b)...)
+	return slices.DeleteFunc(append(c.found(a, b), c.found(b, a)...), func(name string) bool { return slices.Contains(alone, name) })
 }
 
 func (c content) title() string {
@@ -94,18 +121,31 @@ func (c content) ticket() string {
 	return c.body("**Ticket ouvert par l'enquête**, à qualifier par un humain : il n'est confié à aucune passe.")
 }
 
+const newInvestigation = "**Nouvelle enquête** sur une panne qui a déjà ce ticket."
+
 func (c content) comment() string {
-	return c.body("**Nouvelle enquête** sur une panne qui a déjà ce ticket.")
+	return c.body(newInvestigation)
 }
 
-func (c content) body(intro string) string {
-	var b strings.Builder
+// bareComment ne porte aucun texte de l'enquête hors ses clés, sa date et sa
+// révision : une passe lit les commentaires du ticket qui lui est confié.
+func (c content) bareComment() string {
+	return c.header(newInvestigation) + "\n" + withheld + "\n"
+}
+
+// header rend la marque, l'introduction et l'identité de l'enquête.
+func (c content) header(intro string) string {
 	keys := make([]string, len(c.keys))
 	for i, k := range c.keys {
 		keys[i] = "`" + k + "`"
 	}
-	fmt.Fprintf(&b, "%s\n%s\n\n- Clés d'alerte : %s\n- Enquête du : %s\n- Configuration de l'agent : `%s`\n",
+	return fmt.Sprintf("%s\n%s\n\n- Clés d'alerte : %s\n- Enquête du : %s\n- Configuration de l'agent : `%s`\n",
 		c.marker, intro, strings.Join(keys, ", "), c.at, c.config)
+}
+
+func (c content) body(intro string) string {
+	var b strings.Builder
+	b.WriteString(c.header(intro))
 	if len(c.held) > 0 {
 		b.WriteString("\n### Rapport retenu\n\nLe rapport n'est pas publié, et sa valeur n'est citée nulle part :\n\n")
 		for _, h := range c.held {
@@ -161,10 +201,10 @@ func quote(s string, limit int) (string, bool) {
 }
 
 // clean ramène toutes les fins de ligne à \n, pour qu'aucune ne commence une
-// ligne sans indentation, et retire les caractères de contrôle et ceux qui
-// renversent le sens de lecture.
+// ligne sans indentation, et retire les séquences d'échappement, les
+// caractères de contrôle et ceux qui renversent le sens de lecture.
 func clean(s string) string {
-	s = strings.ToValidUTF8(s, "\uFFFD")
+	s = ansi.ReplaceAllString(strings.ToValidUTF8(s, "\uFFFD"), "")
 	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(s)
 	return strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {

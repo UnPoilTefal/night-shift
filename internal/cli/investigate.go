@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/UnPoilTefal/night-shift/internal/forge"
 	"github.com/UnPoilTefal/night-shift/internal/investigation"
 )
 
@@ -106,8 +108,17 @@ func runInvestigatePublish(args []string, stdout, stderr io.Writer) int {
 	for _, h := range out.Held {
 		_, _ = fmt.Fprintf(stdout, "rapport retenu : %s\n", h)
 	}
+	for _, n := range out.Unrecognized {
+		_, _ = fmt.Fprintf(stderr, "%s : %s#%d porte la marque de cette enquête, écrite par un auteur non reconnu : elle ne compte pas. Si cet auteur est le compte du jeton, le nommer avec --trusted-author.\n", cmd, p.Repo, n)
+	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "%s : %v\nLe rapport est conservé : relancer la même commande.\n", cmd, err)
+		_, _ = fmt.Fprintf(stderr, "%s : %v\n", cmd, err)
+		switch {
+		case errors.Is(err, forge.ErrLabelNotSet):
+			_, _ = fmt.Fprintln(stderr, "NE PAS relancer avant d'avoir corrigé les droits du jeton sur les labels : chaque relance ouvrirait un ticket de plus. Fermer le ticket ouvert sans label, ou lui poser le label à la main.")
+		case investigation.Retryable(err):
+			_, _ = fmt.Fprintln(stderr, "Le rapport est conservé : relancer la même commande.")
+		}
 		return 1
 	}
 	_, _ = fmt.Fprintln(stdout, describe(p, out))
