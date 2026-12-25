@@ -109,15 +109,20 @@ func runInvestigatePublish(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "rapport retenu : %s\n", h)
 	}
 	for _, n := range out.Unrecognized {
-		_, _ = fmt.Fprintf(stderr, "%s : %s#%d porte la marque de cette enquête, écrite par un auteur non reconnu : elle ne compte pas. Si cet auteur est le compte du jeton, le nommer avec --trusted-author.\n", cmd, p.Repo, n)
+		_, _ = fmt.Fprintf(stderr, "%s : %s#%d porte la marque de cette enquête, mais elle ne compte pas : son auteur, ou celui du ticket, n'est pas reconnu. Si cet auteur est le compte du jeton, le nommer avec --trusted-author.\n", cmd, p.Repo, n)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s : %v\n", cmd, err)
 		switch {
 		case errors.Is(err, forge.ErrLabelNotSet):
 			_, _ = fmt.Fprintln(stderr, "NE PAS relancer avant d'avoir corrigé les droits du jeton sur les labels : chaque relance ouvrirait un ticket de plus. Fermer le ticket ouvert sans label, ou lui poser le label à la main.")
-		case investigation.Retryable(err):
+		case investigation.Retryable(err) && len(out.Unrecognized) == 0:
 			_, _ = fmt.Fprintln(stderr, "Le rapport est conservé : relancer la même commande.")
+		case investigation.Retryable(err):
+			_, _ = fmt.Fprintln(stderr, "Le rapport est conservé.")
+		}
+		if len(out.Unrecognized) > 0 {
+			_, _ = fmt.Fprintln(stderr, "Avant de relancer : si le compte du jeton est l'auteur non reconnu signalé plus haut, le nommer avec --trusted-author, sans quoi chaque relance peut ouvrir un ticket de plus.")
 		}
 		return 1
 	}
