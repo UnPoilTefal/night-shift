@@ -27,7 +27,11 @@ const (
 // un humain décide (ADR 0011).
 const LabelSensitiveZone = "sensitive-zone"
 
-// Ticket est une issue ouverte portant le rôle ready-for-agent.
+// MaxTicketBody borne, en caractères, le corps d'un ticket ou d'un
+// commentaire : toute source de tickets doit l'accepter.
+const MaxTicketBody = 60000
+
+// Ticket est une issue d'une source de tickets.
 type Ticket struct {
 	Repo   string
 	Number int
@@ -46,6 +50,8 @@ type Ticket struct {
 	// Comments sont les commentaires du ticket, du plus ancien au plus
 	// récent, quel que soit leur auteur : la passe seule les filtre.
 	Comments []Comment
+	// Closed dit que le ticket est fermé.
+	Closed bool
 }
 
 // blockedByLine est une ligne « Blocked by: #n[, #n] » d'un corps de ticket.
@@ -209,6 +215,17 @@ type TicketSource interface {
 	// de l'issue ouverte qui porte déjà ce label et ce titre ; le label est
 	// créé s'il manque. Deux appels de même titre ne font qu'une issue.
 	PutIssue(ctx context.Context, repo, label, title, body string) (number int, url string, err error)
+	// LabeledTickets liste les tickets du dépôt qui portent label, avec leurs
+	// commentaires : tous les tickets ouverts, et, si closedSince n'est pas
+	// nul, les tickets fermés mis à jour depuis cette date. Une demande de
+	// changement n'est jamais un ticket. La liste ne filtre aucun auteur :
+	// l'appelant seul juge à qui se fier.
+	LabeledTickets(ctx context.Context, repo, label string, closedSince time.Time) ([]Ticket, error)
+	// CreateLabeledIssue ouvre une issue qui porte label dès sa création, en
+	// une seule opération (jamais une issue sans son label), et crée le label
+	// s'il manque. Si la source ne pose pas le label, l'issue ouverte est
+	// rendue avec une erreur.
+	CreateLabeledIssue(ctx context.Context, repo, label, title, body string) (number int, url string, err error)
 }
 
 // CodeForge est le contrat qu'une passe attend de la forge de code qui

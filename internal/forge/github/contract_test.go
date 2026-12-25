@@ -160,12 +160,13 @@ func (a *api) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 			Labels      []string
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		i := &ghIssue{Ticket: forge.Ticket{Repo: repo, Number: a.next(repo), Title: body.Title, Body: body.Body, Labels: body.Labels}, updated: time.Now()}
+		i := &ghIssue{Ticket: forge.Ticket{Repo: repo, Number: a.next(repo), Title: body.Title, Body: body.Body, Labels: body.Labels, Author: "night-shift", AuthorAssociated: true}, updated: time.Now()}
 		for _, l := range body.Labels {
 			a.define(repo, l)
 		}
 		a.issues[repo] = append(a.issues[repo], i)
-		created(w, i.Number, "https://github.example/"+repo+"/issues/"+strconv.Itoa(i.Number))
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(issueJSON(repo, i))
 	case r.Method == http.MethodPatch && len(route) == 2 && route[0] == "issues":
 		n, _ := strconv.Atoi(route[1])
 		i := a.find(repo, n)
@@ -252,7 +253,7 @@ func (a *api) listIssues(w http.ResponseWriter, r *http.Request, repo string) {
 	since, _ := time.Parse(time.RFC3339, q.Get("since"))
 	if page, _ := strconv.Atoi(q.Get("page")); page <= 1 {
 		for _, i := range a.issues[repo] {
-			if (q.Get("state") == "open" && i.closed) || (q.Get("labels") != "" && !slices.Contains(i.Labels, q.Get("labels"))) || i.updated.Before(since) {
+			if (q.Get("state") == "open" && i.closed) || (q.Get("state") == "closed" && !i.closed) || (q.Get("labels") != "" && !slices.Contains(i.Labels, q.Get("labels"))) || i.updated.Before(since) {
 				continue
 			}
 			out = append(out, issueJSON(repo, i))
@@ -276,7 +277,7 @@ func issueJSON(repo string, i *ghIssue) map[string]any {
 	}
 	e := map[string]any{
 		"number": i.Number, "html_url": "https://github.example/" + repo + "/issues/" + strconv.Itoa(i.Number),
-		"title": i.Title, "body": i.Body, "created_at": i.CreatedAt,
+		"title": i.Title, "body": i.Body, "created_at": i.CreatedAt, "state": map[bool]string{false: "open", true: "closed"}[i.closed],
 		"user": map[string]string{"login": i.Author}, "author_association": association, "labels": labels,
 		"issue_dependencies_summary": map[string]int{"blocked_by": i.OpenBlockers},
 	}
@@ -338,7 +339,8 @@ func (a *api) issueRoute(w http.ResponseWriter, r *http.Request, repo string, ro
 	case r.Method == http.MethodPost && route[1] == "comments":
 		var body struct{ Body string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		i.comments = append(i.comments, forge.Comment{Author: "night-shift", Body: body.Body, CreatedAt: time.Now()})
+		i.comments = append(i.comments, forge.Comment{Author: "night-shift", Associated: true, Body: body.Body, CreatedAt: time.Now()})
+		i.updated = time.Now()
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte("{}"))
 	case r.Method == http.MethodPost && route[1] == "labels" && len(route) == 2:

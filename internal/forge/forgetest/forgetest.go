@@ -79,6 +79,8 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 		{"PutIssueOpensThenUpdatesTheSameIssue", putIssue},
 		{"AgentChangeRequestsGiveStateAndCommits", agentChangeRequests},
 		{"SandboxReadsAndClosesTicketsAndChangeRequests", sandbox},
+		{"LabeledTicketsListsOpenTicketsAndClosedOnesOnRequest", labeledTickets},
+		{"CreateLabeledIssueIsLabeledAtOnceAndFoundAgain", createLabeledIssue},
 	} {
 		t.Run(s.name, func(t *testing.T) { s.run(t, newFixture(t)) })
 	}
@@ -447,6 +449,78 @@ func sandbox(t *testing.T, f Fixture) {
 
 	if _, err := f.Sandbox().Ticket(ctx, "o/a", 999); err == nil {
 		t.Fatal("ticket inconnu relu sans erreur")
+	}
+}
+
+func labeledTickets(t *testing.T, f Fixture) {
+	ctx := context.Background()
+	const label = "opened-by-investigation"
+	ticket := func(repo string, n int, labels []string, closed bool) {
+		f.AddTicket(forge.Ticket{Repo: repo, Number: n, Title: "t", Body: "corps", Author: "alice", AuthorAssociated: true, Labels: labels, CreatedAt: day,
+			Comments: []forge.Comment{{Author: "bob", Associated: true, Body: "suite", CreatedAt: day.Add(time.Hour)}}}, closed)
+	}
+	ticket("o/a", 1, []string{label}, false)
+	ticket("o/a", 2, []string{label}, true)
+	ticket("o/a", 3, []string{forge.LabelTriage}, false)
+	ticket("o/b", 4, []string{label}, false)
+	f.AddTicket(forge.Ticket{Repo: "o/a", Number: 5, Title: "tiers", Author: "mallory", Labels: []string{label}, CreatedAt: day}, false)
+	if _, _, err := f.Code().OpenChangeRequest(ctx, "o/a", forge.ChangeRequest{Head: "agent/1-x", Base: "main", Title: "T", Body: "B", Labels: []string{label}}); err != nil {
+		t.Fatal(err)
+	}
+
+	list := func(closedSince time.Time) map[int]forge.Ticket {
+		ts, err := f.Tickets().LabeledTickets(ctx, "o/a", label, closedSince)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[int]forge.Ticket{}
+		for _, tk := range ts {
+			out[tk.Number] = tk
+		}
+		return out
+	}
+	open := list(time.Time{})
+	if len(open) != 2 || open[1].Closed || open[1].Body != "corps" || !open[1].AuthorAssociated || open[5].AuthorAssociated {
+		t.Fatalf("tickets ouverts = %+v, attendu #1 (auteur associé) et #5 (tiers)", open)
+	}
+	if c := open[1].Comments; len(c) != 1 || c[0].Body != "suite" || !c[0].Associated {
+		t.Fatalf("commentaires = %+v", c)
+	}
+	if all := list(day); len(all) != 3 || !all[2].Closed || len(all[2].Comments) != 1 {
+		t.Fatalf("avec les fermés = %+v, attendu #1, #2 fermé et #5", all)
+	}
+	if late := list(time.Now().Add(time.Hour)); len(late) != 2 {
+		t.Fatalf("fermés depuis le futur = %+v, attendu les seuls ouverts", late)
+	}
+}
+
+func createLabeledIssue(t *testing.T, f Fixture) {
+	ctx := context.Background()
+	const label = "opened-by-investigation"
+	n, url, err := f.Tickets().CreateLabeledIssue(ctx, "o/a", label, "Titre", "Corps")
+	if err != nil || n == 0 || url == "" {
+		t.Fatalf("CreateLabeledIssue = %d, %q, %v", n, url, err)
+	}
+	if got := f.Ticket("o/a", n); got.Title != "Titre" || got.Body != "Corps" || !slices.Equal(got.Labels, []string{label}) {
+		t.Fatalf("issue = %+v", got)
+	}
+	m, _, err := f.Tickets().CreateLabeledIssue(ctx, "o/a", label, "Titre", "Autre corps")
+	if err != nil || m == n {
+		t.Fatalf("seconde issue de même titre = %d, %v ; attendu une nouvelle issue", m, err)
+	}
+	if err := f.Tickets().Comment(ctx, "o/a", n, "suite"); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := f.Tickets().LabeledTickets(ctx, "o/a", label, time.Time{})
+	if err != nil || len(ts) != 2 {
+		t.Fatalf("relecture = %+v, %v", ts, err)
+	}
+	for _, tk := range ts {
+		// Les tickets et commentaires du compte du jeton sont ceux d'un
+		// auteur associé.
+		if !tk.AuthorAssociated || tk.Number == n && (len(tk.Comments) != 1 || !tk.Comments[0].Associated) {
+			t.Fatalf("ticket relu = %+v, attendu un auteur associé", tk)
+		}
 	}
 }
 

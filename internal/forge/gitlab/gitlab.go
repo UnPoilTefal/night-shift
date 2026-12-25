@@ -399,6 +399,53 @@ func (c *Client) UpdatedTickets(ctx context.Context, repo string, since time.Tim
 	}
 }
 
+// LabeledTickets implémente forge.TicketSource : les issues ouvertes du
+// label, puis, si demandé, les fermées mises à jour depuis closedSince.
+func (c *Client) LabeledTickets(ctx context.Context, repo, label string, closedSince time.Time) ([]forge.Ticket, error) {
+	queries := []url.Values{{"state": {"opened"}}}
+	if !closedSince.IsZero() {
+		queries = append(queries, url.Values{"state": {"closed"}, "updated_after": {closedSince.UTC().Format(time.RFC3339)}})
+	}
+	members := map[int]bool{}
+	var ts []forge.Ticket
+	for _, q := range queries {
+		q.Set("labels", label)
+		q.Set("scope", "all")
+		q.Set("per_page", "100")
+		for page := 1; ; page++ {
+			q.Set("page", fmt.Sprint(page))
+			var batch []issue
+			if err := c.do(ctx, http.MethodGet, project(repo)+"/issues?"+q.Encode(), nil, &batch); err != nil {
+				return nil, err
+			}
+			for _, i := range batch {
+				t, err := c.fullTicket(ctx, repo, i, members)
+				if err != nil {
+					return nil, err
+				}
+				ts = append(ts, t)
+			}
+			if len(batch) < 100 {
+				break
+			}
+		}
+	}
+	return ts, nil
+}
+
+// CreateLabeledIssue implémente forge.TicketSource ; le label est créé dans
+// le projet s'il manque, puis l'issue est ouverte avec lui.
+func (c *Client) CreateLabeledIssue(ctx context.Context, repo, label, title, body string) (int, string, error) {
+	if err := c.ensureLabel(ctx, repo, label); err != nil {
+		return 0, "", err
+	}
+	var out issue
+	if err := c.do(ctx, http.MethodPost, project(repo)+"/issues", map[string]string{"title": title, "description": body, "labels": label}, &out); err != nil {
+		return 0, "", err
+	}
+	return out.IID, out.WebURL, nil
+}
+
 // fullTicket complète une issue de l'association de son auteur et de ses
 // notes ; members met en cache l'association des auteurs.
 func (c *Client) fullTicket(ctx context.Context, repo string, i issue, members map[int]bool) (forge.Ticket, error) {
@@ -409,6 +456,7 @@ func (c *Client) fullTicket(ctx context.Context, repo string, i issue, members m
 	t := forge.Ticket{
 		Repo: repo, Number: i.IID, Title: i.Title, Body: i.Description,
 		Author: i.Author.Username, AuthorAssociated: associated, Labels: i.Labels, CreatedAt: i.CreatedAt,
+		Closed: i.State == "closed",
 	}
 	t.Comments, err = c.notes(ctx, repo, i.IID, members)
 	return t, err
