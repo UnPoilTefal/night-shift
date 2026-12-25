@@ -346,7 +346,13 @@ func (p Publisher) record(out Outcome, in Input, c content, restricted bool) err
 		where = fmt.Sprintf("sur le ticket #%d", out.Number)
 	}
 	wrap := func(err error) error {
-		return fmt.Errorf("enquête publiée %s, mais son verdict n'est pas écrit (relancer l'écrira, une fois le journal accessible en écriture) : %w", where, err)
+		hint := "relancer l'écrira, une fois le journal accessible en écriture"
+		// La marque d'un auteur non reconnu : une relance peut publier de
+		// nouveau, au lieu de seulement écrire le verdict.
+		if len(out.Unrecognized) > 0 {
+			hint = "le journal est à rendre accessible en écriture"
+		}
+		return fmt.Errorf("enquête publiée %s, mais son verdict n'est pas écrit (%s) : %w", where, hint, err)
 	}
 	have, err := verdict.Read(p.Journal, pass)
 	if err != nil {

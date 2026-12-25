@@ -28,10 +28,17 @@ const redacted = "[retenu]"
 // withheld est la phrase d'un commentaire qui ne recopie rien de l'enquête.
 const withheld = "Le rapport n'est pas recopié ici, parce que le ticket est confié à une passe : il reste dans le fichier de l'exécution."
 
-// ansi reconnaît une séquence d'échappement entière, couleur (CSI) ou titre
-// de terminal (OSC). Une séquence incomplète ne perd que ses caractères de
-// contrôle.
-var ansi = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)`)
+// ansi reconnaît une séquence d'échappement entière, couleur (CSI, sans octet
+// intermédiaire) ou titre de terminal (OSC, sur une seule ligne). D'une autre
+// séquence, seuls les caractères de contrôle sont retirés, sauf deux cas où du
+// texte est perdu, faute de pouvoir le distinguer d'une séquence : une CSI
+// tronquée prend les chiffres et la ponctuation qui la suivent, sans espace,
+// puis la lettre d'après ; une OSC non terminée prend tout jusqu'à un BEL ou un
+// ESC \ plus loin sur la même ligne.
+var ansi = regexp.MustCompile(`\x1b\[[0-?]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)`)
+
+// lineEnds ramène toutes les fins de ligne à \n.
+var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 
 // markerLine est la première ligne d'un ticket ou d'un commentaire de la
 // publication. Elle ne se reconnaît qu'en début de ligne : tout ce qui est
@@ -204,8 +211,8 @@ func quote(s string, limit int) (string, bool) {
 // ligne sans indentation, et retire les séquences d'échappement, les
 // caractères de contrôle et ceux qui renversent le sens de lecture.
 func clean(s string) string {
-	s = ansi.ReplaceAllString(strings.ToValidUTF8(s, "\uFFFD"), "")
-	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(s)
+	// Les fins de ligne d'abord : aucune séquence n'en traverse une.
+	s = ansi.ReplaceAllString(lineEnds.Replace(strings.ToValidUTF8(s, "\uFFFD")), "")
 	return strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
 			return -1

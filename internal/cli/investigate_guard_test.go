@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -277,4 +278,119 @@ func TestInvestigatePublishDoesNotPromiseToRepairAnUnreadableJournal(t *testing.
 			t.Errorf("promesse fausse %q : %s", promise, stderr)
 		}
 	}
+}
+
+// Marque d'un auteur non reconnu et commande en échec : relancer sans le
+// nommer peut ouvrir un ticket de plus.
+func TestInvestigatePublishSaysToNameTheAccountBeforeRetrying(t *testing.T) {
+	source := newBench(t)
+	source.ok(baseMeta("AlertA"), invReport)
+	body, pass := source.one().Body, source.verdicts()[0].Pass
+
+	for name, fail := range map[string]func(t *testing.T, b *bench){
+		"création refusée": func(_ *testing.T, b *bench) {
+			b.f.Fail = func(op string) error {
+				if op == "CreateLabeledIssue" {
+					return errors.New("HTTP 503")
+				}
+				return nil
+			}
+		},
+		"verdict non écrit": func(t *testing.T, b *bench) {
+			dir := filepath.Join(b.journal, pass)
+			if err := os.MkdirAll(b.journal, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"journal illisible": func(t *testing.T, b *bench) {
+			dir := filepath.Join(b.journal, pass)
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(b.dir, "ailleurs"), filepath.Join(dir, verdict.File)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.f.AddIssue(forge.Ticket{Repo: invRepo, Number: 1, Title: "t", Body: body, Author: "robot", Labels: []string{invLabel}})
+			fail(t, b)
+			code, _, stderr := b.publish(baseMeta("AlertA"), invReport)
+			if code != 1 {
+				t.Fatalf("code = %d, %s", code, stderr)
+			}
+			contains(t, stderr, "Avant de relancer", "--trusted-author")
+			for _, wrong := range []string{"relancer la même commande", "relancer l'écrira"} {
+				if strings.Contains(stderr, wrong) {
+					t.Errorf("conseil contraire %q : %s", wrong, stderr)
+				}
+			}
+		})
+	}
+}
+
+// La marque d'un auteur reconnu, sur le ticket d'un tiers, ne compte pas non
+// plus : l'avertissement ne dit pas que son auteur est inconnu.
+func TestInvestigatePublishWarnsExactlyAboutAMarkerOnAThirdPartyTicket(t *testing.T) {
+	source := newBench(t)
+	source.ok(baseMeta("AlertA"), invReport)
+	b := newBench(t)
+	b.f.AddIssue(forge.Ticket{Repo: invRepo, Number: 1, Title: "t", Body: "x", Author: "tiers", Labels: []string{invLabel},
+		Comments: []forge.Comment{{Author: "alice", Associated: true, Body: source.one().Body}}})
+	_, _, stderr := b.publish(baseMeta("AlertA"), invReport)
+	contains(t, stderr, "#1", "son auteur, ou celui du ticket, n'est pas reconnu")
+	if strings.Contains(stderr, "écrite par un auteur non reconnu") {
+		t.Errorf("avertissement inexact : %s", stderr)
+	}
+}
+
+// Toute fin de ligne arrête une séquence de titre de terminal : une séquence
+// non terminée n'efface aucune ligne.
+func TestInvestigatePublishKeepsTheLinesAfterAnUnterminatedSequence(t *testing.T) {
+	for name, eol := range map[string]string{
+		"LF": "\n", "CRLF": "\r\n", "CR": "\r", "U+0085": "\u0085", "U+2028": "\u2028", "U+2029": "\u2029",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.ok(baseMeta("AlertA"), "avant \x1b]0;t"+eol+"CAUSE: disque plein"+eol+"autre\x07 apres\n")
+			contains(t, b.one().Body, "    avant ]0;t\n    CAUSE: disque plein\n    autre apres\n")
+		})
+	}
+	// Une séquence de couleur tronquée ne prend pas le mot qui suit l'espace.
+	b := newBench(t)
+	b.ok(baseMeta("AlertA"), "avant \x1b[ CAUSE\n")
+	contains(t, b.one().Body, "    avant [ CAUSE\n")
+}
+
+// La phrase fixe ne compte qu'en début de ligne : citée par un rapport, elle
+// ne fait pas dire au verdict que le ticket est confié à une passe.
+func TestInvestigatePublishReadsTheFixedSentenceAtLineStartOnly(t *testing.T) {
+	const sentence = "Le rapport n'est pas recopié ici, parce que le ticket est confié à une passe : il reste dans le fichier de l'exécution."
+	b := newBench(t)
+	b.ok(baseMeta("AlertA"), sentence+"\n")
+	contains(t, b.one().Body, "    "+sentence)
+	// Le verdict est reconstruit depuis le ticket.
+	if err := os.RemoveAll(b.journal); err != nil {
+		t.Fatal(err)
+	}
+	b.ok(baseMeta("AlertA"), sentence+"\n")
+	if vs := b.verdicts(); len(vs) != 1 || vs[0].Rule != "" {
+		t.Fatalf("verdicts = %+v", vs)
+	}
+}
+
+// La clé qui porte une moitié est suivie d'une autre : les clés mises bout à
+// bout ne la désignent pas.
+func TestInvestigatePublishMasksASplitCredentialInAKeyFollowedByAnother(t *testing.T) {
+	const secret = "FauxSecretAlphanum123"
+	b := newBench(t)
+	m := baseMeta(secret[:10], "AlertB")
+	m["agentConfig"] = secret[10:]
+	out := b.ok(m, invReport, "--credential", "modele="+b.file("s", secret))
+	noLeak(t, b, out, secret[:10], secret[10:])
+	contains(t, b.one().Body, "Rapport retenu", "[retenu]", "`AlertB`")
 }
