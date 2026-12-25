@@ -434,7 +434,7 @@ func (c *Client) CreateLabeledIssue(ctx context.Context, repo, label, title, bod
 			return out.Number, out.HTMLURL, nil
 		}
 	}
-	return out.Number, out.HTMLURL, fmt.Errorf("issue %s ouverte sans le label %q : le jeton n'a pas le droit de le poser", out.HTMLURL, label)
+	return out.Number, out.HTMLURL, fmt.Errorf("issue %s ouverte %w %q : le jeton n'a pas le droit de le poser", out.HTMLURL, forge.ErrLabelNotSet, label)
 }
 
 // CreateIssue implémente forge.TicketSource.

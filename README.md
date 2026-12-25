@@ -93,7 +93,7 @@ A second, separate flow is being built for outages: an agent without any write a
   --report report.md --journal journal --dry-run planned   # nothing written on the forge
 ```
 
-The report is quoted as untrusted text, held back if it carries a credential you declared, and the ticket is never `ready-for-agent`: a human qualifies it before any pass. See [`docs/investigate.md`](docs/investigate.md) ([ADR 0015](docs/adr/0015-enquete-publication.md)). Running the agent and watching for alerts are not built ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
+The report is quoted as untrusted text, held back if it carries a credential you declared, and the ticket is never `ready-for-agent`: a human reads it, then qualifies it, before any pass. Once a ticket is handed to a pass, a new report is no longer copied onto it. See [`docs/investigate.md`](docs/investigate.md) ([ADR 0015](docs/adr/0015-enquete-publication.md)). Running the agent and watching for alerts are not built ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
 
 ## Three tiers
 

@@ -50,8 +50,10 @@ const (
 	MaxKeys     = 50
 )
 
-// Les clés et la révision sont écrites hors de la citation, titre compris :
-// leur alphabet exclut tout ce qui mentionne, référence ou commande.
+// Les clés et la révision sont écrites hors de la citation : leur alphabet
+// exclut les espaces, les retours à la ligne, « # », « ! » et le balisage,
+// et une clé exclut « @ ». Il n'exclut pas tout : dans un titre, GitLab
+// pourrait lire « GL-12 » ou l'adresse d'un ticket comme une référence.
 var (
 	keyForm    = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._:/=,-]{0,199}$`)
 	configForm = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._/@:+-]{0,199}$`)
@@ -87,7 +89,11 @@ func Load(metadataPath, reportPath string) (Input, error) {
 		}
 		in.Report, in.Cut = string(report), cut
 	}
-	if strings.TrimSpace(in.Report) == "" && strings.TrimSpace(in.Failure) == "" {
+	// Une raison d'échec faite d'espaces n'en est pas une.
+	if strings.TrimSpace(in.Failure) == "" {
+		in.Failure = ""
+	}
+	if strings.TrimSpace(in.Report) == "" && in.Failure == "" {
 		if reportPath == "" {
 			return in, errors.New("sans rapport, les métadonnées doivent dire l'échec de l'enquête (failure)")
 		}

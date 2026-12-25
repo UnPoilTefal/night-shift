@@ -68,6 +68,7 @@ func Run(t *testing.T, newFixture func(t *testing.T) Fixture) {
 	}{
 		{"ReadyTicketsListsOpenReadyTicketsWithTheirThread", readyTickets},
 		{"ReadyTicketsNeverListsAChangeRequest", readyTicketsSkipsChangeRequests},
+		{"ReadyTicketsCarriesTheCommentsAddedByComment", readyTicketsCarriesAddedComments},
 		{"LabelsAreIdempotentAndCreatedWhenMissing", labels},
 		{"CommentAndDigestIssue", commentAndIssue},
 		{"FileIsReadOrReportedAbsent", file},
@@ -141,6 +142,24 @@ func readyTicketsSkipsChangeRequests(t *testing.T, f Fixture) {
 	}
 	if len(ts) != 0 {
 		t.Fatalf("tickets prêts = %+v, attendu aucun", ts)
+	}
+}
+
+// Une passe lit dans ReadyTickets tout le fil, y compris ce qui y a été
+// ajouté par Comment : le brief en dépend.
+func readyTicketsCarriesAddedComments(t *testing.T, f Fixture) {
+	ctx := context.Background()
+	f.AddTicket(forge.Ticket{Repo: "o/a", Number: 1, Title: "t", Author: "alice", Labels: []string{forge.LabelReady}, CreatedAt: day,
+		Comments: []forge.Comment{{Author: "bob", Body: "avant", CreatedAt: day}}}, false)
+	if err := f.Tickets().Comment(ctx, "o/a", 1, "ajouté"); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := f.Tickets().ReadyTickets(ctx, "o/a")
+	if err != nil || len(ts) != 1 {
+		t.Fatalf("tickets prêts = %+v, %v", ts, err)
+	}
+	if c := ts[0].Comments; len(c) != 2 || c[0].Body != "avant" || c[1].Body != "ajouté" || !c[1].Associated {
+		t.Fatalf("commentaires = %+v, attendu aussi celui ajouté, d'un auteur associé", c)
 	}
 }
 

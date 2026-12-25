@@ -65,12 +65,15 @@ func newChecker(creds []Credential) checker {
 
 // found rend les noms des identifiants présents dans l'un des textes, ou à
 // cheval sur plusieurs : tel quel, sans espaces ni retours à la ligne, en
-// base64 ou base64url aux trois décalages, ou en %XX.
+// base64 ou base64url aux trois décalages, ou en %XX. Il les cherche dans le
+// texte brut et dans le texte tel qu'il serait publié (clean).
 func (c checker) found(texts ...string) []string {
 	all := strings.Join(texts, "\n")
-	variants := []string{all, percentDecode(all)}
-	for _, v := range variants[:2] {
-		variants = append(variants, stripSpaces(v))
+	var variants []string
+	for _, text := range []string{all, clean(all)} {
+		decoded, flat := percentDecode(text), stripSpaces(text)
+		// flat puis décodage : un %XX coupé par un retour à la ligne.
+		variants = append(variants, text, decoded, flat, stripSpaces(decoded), percentDecode(flat))
 	}
 	var out []string
 	for i, forms := range c.forms {

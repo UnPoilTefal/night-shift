@@ -434,7 +434,8 @@ func (c *Client) LabeledTickets(ctx context.Context, repo, label string, closedS
 }
 
 // CreateLabeledIssue implémente forge.TicketSource ; le label est créé dans
-// le projet s'il manque, puis l'issue est ouverte avec lui.
+// le projet s'il manque, puis l'issue est ouverte avec lui. La réponse est
+// vérifiée, comme sur GitHub.
 func (c *Client) CreateLabeledIssue(ctx context.Context, repo, label, title, body string) (int, string, error) {
 	if err := c.ensureLabel(ctx, repo, label); err != nil {
 		return 0, "", err
@@ -442,6 +443,9 @@ func (c *Client) CreateLabeledIssue(ctx context.Context, repo, label, title, bod
 	var out issue
 	if err := c.do(ctx, http.MethodPost, project(repo)+"/issues", map[string]string{"title": title, "description": body, "labels": label}, &out); err != nil {
 		return 0, "", err
+	}
+	if !slices.ContainsFunc(out.Labels, func(l string) bool { return strings.EqualFold(l, label) }) {
+		return out.IID, out.WebURL, fmt.Errorf("issue %s ouverte %w %q : le jeton n'a pas le droit de le poser", out.WebURL, forge.ErrLabelNotSet, label)
 	}
 	return out.IID, out.WebURL, nil
 }

@@ -6,9 +6,10 @@ L'enquête suit la même séparation que la passe (ADR 0002, 0005) : un agent sa
 
 ## Décisions
 
-- **Le ticket n'est jamais éligible à une passe.** La publication ne pose que son label, et refuse au lancement un label du cycle de vie des passes. Un humain qualifie le ticket avant toute délégation.
+- **Le ticket n'est jamais éligible à une passe.** La publication ne pose que son label, et refuse au lancement un label du cycle de vie des passes. Un humain qualifie le ticket avant toute délégation ; son corps, rapport compris, entre alors dans le brief de la passe : il le relit avant de poser `ready-for-agent`.
 - **Tout ce que l'enquête a écrit est non fiable**, rapport, texte de l'alerte et raison d'échec compris : cité en bloc de code indenté, où aucune forge n'interprète de mention, de référence, d'action rapide ni de HTML. Les clés d'alerte et la révision de la configuration, écrites hors citation, ont un alphabet fermé.
 - **Un rapport qui porte un identifiant de l'exécution est retenu**, comme celui qu'on ne peut pas contrôler. Le ticket le dit et nomme l'identifiant.
+- **Aucun texte non fiable n'est ajouté à un ticket confié à une passe** (`ready-for-agent` ou `agent-in-progress`) : le compte du jeton étant de confiance, `pass.Brief` le donnerait à l'agent sans relecture (ADR 0002). Le commentaire ne porte que la marque, les clés, la date, la révision et une phrase fixe ; le rapport reste dans le fichier de l'exécution, et le verdict le dit. Écartés : ouvrir un second ticket, qui doublerait la panne, et changer les passes, qui ne changent pas. Limites : un label posé entre la lecture et le commentaire n'est pas vu ; les clés et la révision, à l'alphabet fermé et sans espace, restent lues par l'agent.
 - **La forge est la seule mémoire.** La marque d'un ticket ou d'un commentaire (empreintes de l'enquête et des clés) dit ce qui est publié : une relance ou une interruption ne publie rien deux fois, sans état local à préserver. La marque ne compte que si le ticket porte le label et que son auteur, ou celui du commentaire, est de confiance.
 - **La recherche et la création sont deux méthodes de la source de tickets** (ADR 0012) : lister les tickets d'un label, et ouvrir un ticket avec son label en une seule opération. La recherche sert aussi au futur déclencheur, avant d'enquêter.
 
@@ -25,4 +26,5 @@ L'enquête suit la même séparation que la passe (ADR 0002, 0005) : un agent sa
 - Un ticket d'enquête dont on retire le label, ou la ligne de marque, n'est plus reconnu : la même panne en ouvre un autre.
 - La lecture des tickets fermés se borne à ceux mis à jour depuis la veille de l'enquête, assez pour reconnaître une enquête déjà publiée.
 - Deux publications simultanées sont sérialisées par un verrou sur le journal, donc sur une seule machine. Deux machines qui publieraient la même panne au même instant ouvriraient deux tickets.
-- L'auteur de confiance est celui que la forge dit associé au dépôt. Quand elle ne le dit pas du compte du jeton, `--trusted-author` le nomme ; sans lui, chaque enquête ouvrirait un ticket.
+- L'auteur de confiance est celui que la forge dit associé au dépôt. Quand elle ne le dit pas du compte du jeton, `--trusted-author` le nomme ; sans lui, chaque publication ouvrirait un ticket, relance comprise, avec un avertissement à la relance.
+- Si la forge ouvre le ticket sans son label, la relance ne le retrouve pas et en ouvrirait un autre : la commande échoue et dit de ne pas relancer.

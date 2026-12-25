@@ -27,6 +27,10 @@ var labelForm = regexp.MustCompile(`^[\p{L}\p{N}]([\p{L}\p{N} ._:'’-]{0,48}[\p
 // CheckLabel refuse un label qui ferait d'un ticket d'enquête un ticket
 // d'une passe, ou qui se confondrait avec son cycle de vie.
 func CheckLabel(label string) error {
+	// GitLab lit ces deux mots comme des mots-clés dans son filtre par label.
+	if strings.EqualFold(label, "Any") || strings.EqualFold(label, "None") {
+		return fmt.Errorf("le label %q est un mot-clé des filtres de la forge", label)
+	}
 	for _, reserved := range []string{
 		forge.LabelReady, forge.LabelInProgress, forge.LabelHuman, forge.LabelNeedsInfo,
 		forge.LabelTriage, forge.LabelSensitiveZone,
@@ -85,10 +89,24 @@ type Outcome struct {
 	Held []string
 	// File est le fichier écrit à blanc.
 	File string
+	// Unrecognized sont les tickets où un auteur non reconnu a écrit la
+	// marque de cette enquête : elle n'y compte pas.
+	Unrecognized []int
+}
+
+// blocked marque une erreur que relancer la commande ne lèverait pas.
+type blocked struct{ error }
+
+func (b blocked) Unwrap() error { return b.error }
+
+// Retryable dit si, après err, relancer la même commande est correct.
+func Retryable(err error) bool {
+	var b blocked
+	return !errors.Is(err, forge.ErrLabelNotSet) && !errors.As(err, &b)
 }
 
 // Publish publie l'enquête in. La relancer ne publie rien de plus. Une
-// erreur laisse in intacte : la relance est toujours possible.
+// erreur laisse in intacte ; Retryable dit si la relance est correcte.
 func (p Publisher) Publish(ctx context.Context, in Input) (Outcome, error) {
 	if err := CheckLabel(p.Label); err != nil {
 		return Outcome{}, err
@@ -109,6 +127,9 @@ func (p Publisher) Publish(ctx context.Context, in Input) (Outcome, error) {
 	defer unlock()
 
 	var target *forge.Ticket
+	// restricted : le commentaire ne recopie rien, le ticket étant confié à
+	// une passe.
+	restricted := false
 	if p.Tickets != nil {
 		// Ce qu'une publication précédente de cette enquête a écrit est
 		// postérieur à sa date, à un jour d'écart d'horloge près.
@@ -116,13 +137,22 @@ func (p Publisher) Publish(ctx context.Context, in Input) (Outcome, error) {
 		if now := time.Now(); since.After(now) {
 			since = now
 		}
-		tickets, err := p.tickets(ctx, since.Add(-24*time.Hour))
+		tickets, all, err := p.tickets(ctx, since.Add(-24*time.Hour))
 		if err != nil {
 			return out, fmt.Errorf("lecture des tickets : %w", err)
 		}
-		if n, ok := published(tickets, c.id); ok {
+		if n, text, ok := published(tickets, c.id); ok {
 			out.Action, out.Number = Already, n
-			return out, p.record(out, in, c)
+			// En début de ligne : une citation, indentée, ne l'imite pas. La
+			// forge peut retirer la fin de ligne finale.
+			return out, p.record(out, in, c, strings.Contains(text, "\n"+withheld))
+		}
+		// Aucun ticket de confiance ne porte la marque : ceux qui la portent
+		// viennent d'auteurs non reconnus.
+		for _, t := range all {
+			if _, _, ok := published([]forge.Ticket{t}, c.id); ok {
+				out.Unrecognized = append(out.Unrecognized, t.Number)
+			}
 		}
 		target = openFor(tickets, in.Keys)
 	}
@@ -131,12 +161,15 @@ func (p Publisher) Publish(ctx context.Context, in Input) (Outcome, error) {
 	out.Action = Created
 	if target != nil {
 		out.Action, out.Number, body = Commented, target.Number, c.comment()
+		if restricted = delegated(*target); restricted {
+			body = c.bareComment()
+		}
 	} else {
 		body = c.ticket()
 	}
 	// Dernier filet : rien ne part qui porte encore un identifiant.
 	if names := check.found(title, body, p.Label); len(names) > 0 {
-		return out, fmt.Errorf("rien n'est publié : le texte à envoyer porte l'identifiant %q", names)
+		return out, blocked{fmt.Errorf("rien n'est publié : le texte à envoyer porte l'identifiant %q", names)}
 	}
 
 	switch {
@@ -155,14 +188,22 @@ func (p Publisher) Publish(ctx context.Context, in Input) (Outcome, error) {
 			return out, fmt.Errorf("ouverture du ticket : %w", err)
 		}
 	}
-	return out, p.record(out, in, c)
+	return out, p.record(out, in, c, restricted)
+}
+
+// delegated dit si le ticket est confié à une passe, ou près de l'être : ce
+// qui s'y écrit entre dans le brief de l'agent.
+func delegated(t forge.Ticket) bool {
+	return slices.ContainsFunc(t.Labels, func(l string) bool {
+		return strings.EqualFold(l, forge.LabelReady) || strings.EqualFold(l, forge.LabelInProgress)
+	})
 }
 
 // OpenTicket rend le ticket ouvert qui porte déjà l'une des clés, pour ne
 // pas enquêter deux fois sur la même panne. Il ne lit que les tickets
 // ouverts.
 func (p Publisher) OpenTicket(ctx context.Context, keys []string) (number int, ok bool, err error) {
-	tickets, err := p.tickets(ctx, time.Time{})
+	tickets, _, err := p.tickets(ctx, time.Time{})
 	if err != nil {
 		return 0, false, err
 	}
@@ -175,16 +216,16 @@ func (p Publisher) OpenTicket(ctx context.Context, keys []string) (number int, o
 // tickets rend les tickets de l'enquête, du plus ancien au plus récent : ils
 // portent son label et leur auteur est de confiance. Seuls les commentaires
 // de tels auteurs sont gardés : la marque recopiée par un tiers ne compte
-// pas.
-func (p Publisher) tickets(ctx context.Context, closedSince time.Time) ([]forge.Ticket, error) {
-	all, err := p.Tickets.LabeledTickets(ctx, p.Repo, p.Label, closedSince)
+// pas. all sont tous les tickets lus, sans ce filtre.
+func (p Publisher) tickets(ctx context.Context, closedSince time.Time) (out, all []forge.Ticket, err error) {
+	all, err = p.Tickets.LabeledTickets(ctx, p.Repo, p.Label, closedSince)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	// Comme les passes, sans tenir compte de la casse des identifiants.
 	trusted := func(author string, associated bool) bool {
-		return associated || slices.Contains(p.TrustedAuthors, author)
+		return associated || slices.ContainsFunc(p.TrustedAuthors, func(a string) bool { return strings.EqualFold(a, author) })
 	}
-	var out []forge.Ticket
 	for _, t := range all {
 		if !trusted(t.Author, t.AuthorAssociated) {
 			continue
@@ -193,28 +234,40 @@ func (p Publisher) tickets(ctx context.Context, closedSince time.Time) ([]forge.
 		out = append(out, t)
 	}
 	slices.SortFunc(out, func(a, b forge.Ticket) int { return cmp.Compare(a.Number, b.Number) })
-	return out, nil
+	return out, all, nil
 }
 
-// markers rend les marques d'un ticket, corps et commentaires.
-func markers(t forge.Ticket) [][]string {
-	out := markerLine.FindAllStringSubmatch(t.Body, -1)
+// texts rend le corps du ticket et ses commentaires.
+func texts(t forge.Ticket) []string {
+	out := []string{t.Body}
 	for _, c := range t.Comments {
-		out = append(out, markerLine.FindAllStringSubmatch(c.Body, -1)...)
+		out = append(out, c.Body)
 	}
 	return out
 }
 
-// published dit quel ticket, ouvert ou fermé, porte déjà l'enquête id.
-func published(tickets []forge.Ticket, id string) (int, bool) {
+// markers rend les marques d'un ticket, corps et commentaires.
+func markers(t forge.Ticket) [][]string {
+	var out [][]string
+	for _, text := range texts(t) {
+		out = append(out, markerLine.FindAllStringSubmatch(text, -1)...)
+	}
+	return out
+}
+
+// published dit quel ticket, ouvert ou fermé, porte déjà l'enquête id, et
+// dans quel texte.
+func published(tickets []forge.Ticket, id string) (int, string, bool) {
 	for _, t := range tickets {
-		for _, m := range markers(t) {
-			if m[1] == id {
-				return t.Number, true
+		for _, text := range texts(t) {
+			for _, m := range markerLine.FindAllStringSubmatch(text, -1) {
+				if m[1] == id {
+					return t.Number, text, true
+				}
 			}
 		}
 	}
-	return 0, false
+	return 0, "", false
 }
 
 // openFor rend le plus ancien ticket ouvert qui porte l'une des clés.
@@ -264,7 +317,7 @@ func (p Publisher) writeDryRun(out Outcome, title, body string) (string, error) 
 
 // record écrit le verdict de la publication, une fois par enquête : une
 // relance après une interruption écrit celui qui manque.
-func (p Publisher) record(out Outcome, in Input, c content) error {
+func (p Publisher) record(out Outcome, in Input, c content, restricted bool) error {
 	pass := "investigation-" + out.ID
 	v := verdict.Verdict{
 		At: time.Now().UTC(), Platform: verdict.Platform, Pass: pass, Repo: p.Repo, AgentConfig: c.config,
@@ -281,16 +334,24 @@ func (p Publisher) record(out Outcome, in Input, c content) error {
 	case in.Failure != "":
 		v.Result, v.Rule = verdict.Stopped, "enquête non aboutie"
 	}
-	wrap := func(err error) error {
-		where := "à blanc"
-		if p.DryRun == "" {
-			where = fmt.Sprintf("sur le ticket #%d", out.Number)
+	if restricted {
+		const rule = "ticket confié à une passe : rapport non recopié"
+		if v.Rule != "" {
+			v.Rule += " ; "
 		}
-		return fmt.Errorf("enquête publiée %s, mais son verdict n'est pas écrit (relancer l'écrira) : %w", where, err)
+		v.Rule += rule
+	}
+	where := "à blanc"
+	if p.DryRun == "" {
+		where = fmt.Sprintf("sur le ticket #%d", out.Number)
+	}
+	wrap := func(err error) error {
+		return fmt.Errorf("enquête publiée %s, mais son verdict n'est pas écrit (relancer l'écrira, une fois le journal accessible en écriture) : %w", where, err)
 	}
 	have, err := verdict.Read(p.Journal, pass)
 	if err != nil {
-		return wrap(err)
+		return blocked{fmt.Errorf("enquête publiée %s, mais son verdict n'est pas écrit : %s est illisible, à réparer ou à déplacer avant toute relance : %w",
+			where, filepath.Join(p.Journal, pass, verdict.File), err)}
 	}
 	if slices.ContainsFunc(have, func(h verdict.Verdict) bool { return h.Effect == v.Effect }) {
 		return nil
