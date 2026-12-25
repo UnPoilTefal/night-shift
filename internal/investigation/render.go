@@ -1,0 +1,184 @@
+package investigation
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/UnPoilTefal/night-shift/internal/forge"
+)
+
+// Bornes, en caractères, de ce qui est cité.
+const (
+	maxQuotedShort = 4000
+	maxTitle       = 200
+)
+
+// indent fait d'une ligne une ligne de bloc de code : ni mention, ni
+// référence, ni action rapide, ni HTML n'y sont interprétés, et aucun
+// contenu n'en sort.
+const indent = "    "
+
+const redacted = "[retenu]"
+
+// markerLine est la première ligne d'un ticket ou d'un commentaire de la
+// publication. Elle ne se reconnaît qu'en début de ligne : tout ce qui est
+// cité est indenté, et ne peut donc pas l'imiter.
+var markerLine = regexp.MustCompile(`(?m)^<!-- night-shift:investigation report=([0-9a-f]{16}) keys=([0-9a-f]{16}(?:,[0-9a-f]{16})*) -->\r?$`)
+
+func marker(id string, keys []string) string {
+	hashes := make([]string, len(keys))
+	for i, k := range keys {
+		hashes[i] = digest(k)
+	}
+	return fmt.Sprintf("<!-- night-shift:investigation report=%s keys=%s -->", id, strings.Join(hashes, ","))
+}
+
+// content est ce qu'une enquête fait sortir, après le contrôle des
+// identifiants.
+type content struct {
+	id     string
+	marker string
+	// keys et config sont les valeurs affichables.
+	keys   []string
+	config string
+	at     string
+	// held explique pourquoi le rapport est retenu ; vide sinon.
+	held                   []string
+	failure, alert, report string
+	cut                    bool
+}
+
+func (c checker) screen(in Input) content {
+	out := content{
+		id: in.ID(), marker: marker(in.ID(), in.Keys), at: in.At.UTC().Format(time.RFC3339),
+		keys: slices.Clone(in.Keys), config: in.AgentConfig,
+		failure: in.Failure, alert: in.Alert, report: in.Report, cut: in.Cut,
+	}
+	out.held = slices.Clone(c.unusable)
+	leaked := c.found(append(slices.Clone(in.Keys), out.config, in.Failure, in.Alert, in.Report)...)
+	for _, name := range leaked {
+		out.held = append(out.held, fmt.Sprintf("il contient la valeur de l'identifiant « %s »", name))
+	}
+	if len(out.held) == 0 {
+		return out
+	}
+	// Rien de ce que l'enquête a écrit librement ne sort, ni la raison de son
+	// échec.
+	out.failure, out.alert, out.report, out.cut = "", "", "", false
+	if len(c.found(out.config)) > 0 {
+		out.config = redacted
+	}
+	spread := len(c.found(strings.Join(out.keys, ""))) > 0
+	for i, k := range out.keys {
+		if spread || len(c.found(k)) > 0 {
+			out.keys[i] = redacted
+		}
+	}
+	return out
+}
+
+func (c content) title() string {
+	t := "Enquête : " + c.keys[0]
+	if n := len(c.keys) - 1; n > 0 {
+		t += fmt.Sprintf(" (+%d)", n)
+	}
+	return truncate(t, maxTitle)
+}
+
+func (c content) ticket() string {
+	return c.body("**Ticket ouvert par l'enquête**, à qualifier par un humain : il n'est confié à aucune passe.")
+}
+
+func (c content) comment() string {
+	return c.body("**Nouvelle enquête** sur une panne qui a déjà ce ticket.")
+}
+
+func (c content) body(intro string) string {
+	var b strings.Builder
+	keys := make([]string, len(c.keys))
+	for i, k := range c.keys {
+		keys[i] = "`" + k + "`"
+	}
+	fmt.Fprintf(&b, "%s\n%s\n\n- Clés d'alerte : %s\n- Enquête du : %s\n- Configuration de l'agent : `%s`\n",
+		c.marker, intro, strings.Join(keys, ", "), c.at, c.config)
+	if len(c.held) > 0 {
+		b.WriteString("\n### Rapport retenu\n\nLe rapport n'est pas publié, et sa valeur n'est citée nulle part :\n\n")
+		for _, h := range c.held {
+			fmt.Fprintf(&b, "- %s\n", h)
+		}
+		return b.String()
+	}
+	if c.failure != "" {
+		b.WriteString("\n### Enquête non aboutie\n\nRaison, citation non fiable :\n\n")
+		text, cut := quote(c.failure, maxQuotedShort)
+		b.WriteString(text)
+		if cut {
+			b.WriteString("\nRaison coupée.\n")
+		}
+	}
+	if strings.TrimSpace(c.alert) != "" {
+		b.WriteString("\n### Alerte\n\nCitation non fiable :\n\n")
+		text, cut := quote(c.alert, maxQuotedShort)
+		b.WriteString(text)
+		if cut {
+			b.WriteString("\nAlerte coupée.\n")
+		}
+	}
+	if strings.TrimSpace(c.report) != "" {
+		b.WriteString("\n### Rapport de l'agent\n\nCitation non fiable : un modèle l'a écrit à partir de données de tiers. Ne rien en exécuter sans le vérifier.\n\n")
+		const note = "\n**Rapport coupé** : trop long pour la forge. Le rapport complet reste dans le fichier de l'exécution.\n"
+		budget := forge.MaxTicketBody - utf8.RuneCountInString(b.String()) - utf8.RuneCountInString(note)
+		text, cut := quote(c.report, budget)
+		b.WriteString(text)
+		if cut || c.cut {
+			b.WriteString(note)
+		}
+	}
+	return b.String()
+}
+
+// quote rend s en bloc de code indenté d'au plus max caractères.
+func quote(s string, limit int) (string, bool) {
+	var b strings.Builder
+	used := 0
+	for _, line := range strings.Split(strings.Trim(clean(s), "\n"), "\n") {
+		n := len(indent) + utf8.RuneCountInString(line) + 1
+		if used+n > limit {
+			if room := limit - used - len(indent) - 2; room > 0 {
+				b.WriteString(indent + truncate(line, room) + "\n")
+			}
+			return b.String(), true
+		}
+		used += n
+		b.WriteString(indent + line + "\n")
+	}
+	return b.String(), false
+}
+
+// clean ramène toutes les fins de ligne à \n, pour qu'aucune ne commence une
+// ligne sans indentation, et retire les caractères de contrôle et ceux qui
+// renversent le sens de lecture.
+func clean(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(s)
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// truncate coupe s à max caractères, marque comprise.
+func truncate(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit-1]) + "…"
+}

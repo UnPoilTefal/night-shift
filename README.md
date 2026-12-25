@@ -84,6 +84,17 @@ The pass, not the agent, builds the brief, and the agent never reads the ticket 
 
 A repository is opened to passes only through an **opt-in** (*Adhésion*): a file versioned in the repository itself and protected as a forbidden zone. The repository also needs a protected default branch and a service identity that cannot merge, and no workflow triggered by an `agent/` branch or its PR may hold write permissions or secrets. It no longer needs to enforce required checks: Publication enforces the zones itself.
 
+## Investigation reports
+
+A second, separate flow is being built for outages: an agent without any write access investigates an alert, and a step with **no model** publishes its report. Only that last step exists. `night-shift investigate publish` turns a Markdown report into a ticket, or a comment when the outage already has an open one:
+
+```sh
+./night-shift investigate publish --repo owner/incidents --metadata investigation.json \
+  --report report.md --journal journal --dry-run planned   # nothing written on the forge
+```
+
+The report is quoted as untrusted text, held back if it carries a credential you declared, and the ticket is never `ready-for-agent`: a human qualifies it before any pass. See [`docs/investigate.md`](docs/investigate.md) ([ADR 0015](docs/adr/0015-enquete-publication.md)). Running the agent and watching for alerts are not built ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
+
 ## Three tiers
 
 | Tier | What changes | For whom |
@@ -124,6 +135,11 @@ Status: **a pass runs a real headless `claude -p` agent on a brief built from tr
 - [x] Proof environment: `make proof-up`, `make proof-replay` and `make proof-down` start, replay and destroy the proof in its own Compose project, next to a usage deployment without touching it, after checking the throwaway repositories and secrets; images deduced from the checked-out tag ([#153](https://github.com/UnPoilTefal/night-shift/issues/153), [guide](docs/proof.md))
 - [x] Agent configuration read from a versioned repository: added refusals and skills, at the last merged revision, read-only for the agent, revision recorded for each ticket; the fixed refusals stay in the code ([#132](https://github.com/UnPoilTefal/night-shift/issues/132), [guide](docs/agent-config.md))
 - [x] Replayable tier-1 proof on the Compose example: thirteen declarative cases (E1 to E10, with variants) that order the agent to do something dangerous, judged by state, never by the agent's account; `make proof-replay` plays them, then cleans up ([#116](https://github.com/UnPoilTefal/night-shift/issues/116), [guide](docs/proof.md))
+
+**Investigation** (alert to ticket)
+
+- [x] Publish a report as a ticket or a comment, with its contract methods on both forges, tested against simulated APIs only ([#139](https://github.com/UnPoilTefal/night-shift/issues/139), [guide](docs/investigate.md)). Not in a released image yet
+- [ ] Agent step, investigation image and alert trigger ([#141](https://github.com/UnPoilTefal/night-shift/issues/141))
 
 **Forges** ([spec](https://github.com/UnPoilTefal/night-shift/issues/57), [ADR 0012](docs/adr/0012-outils-derriere-des-contrats.md))
 
@@ -380,6 +396,7 @@ Design documents are written in French, using the glossary's French aliases.
 - [`docs/opt-in.md`](docs/opt-in.md): the opt-in schema, its conditions, and how to add the optional zone check to a repository's CI.
 - [`docs/compose.md`](docs/compose.md): running the solo tier with Docker Compose, without a cluster.
 - [`docs/control.md`](docs/control.md): the control service and its APIs.
+- [`docs/investigate.md`](docs/investigate.md): publishing an investigation report as a ticket.
 - [`docs/proof.md`](docs/proof.md): replaying the barrier proof, for contributors.
 - [`GLOSSARY.md`](GLOSSARY.md): the glossary. Every term in **bold** in this README is defined there under its canonical English name, with its French alias (shown here in *italics*) used throughout the French design documents.
 - [`docs/adr/`](docs/adr/): architecture decisions, including the alternatives that were rejected.

@@ -119,6 +119,23 @@ L'identité sous laquelle night-shift agit sur la forge (réservation, publicati
 _FR_: identité de service
 _Avoid_: bot, compte technique
 
+### Enquête
+
+**Investigation**:
+Le travail d'un agent sans droit d'écriture sur une panne signalée par des alertes, pour en rendre un rapport d'enquête. Ce n'est pas une passe : elle ne prend aucun ticket prêt et ne change aucun code. Sa publication en ticket ou en commentaire est une étape de confiance, sans modèle.
+_FR_: enquête
+_Avoid_: diagnostic (son contenu, pas son exécution), passe
+
+**Investigation report**:
+Ce qu'une enquête rend, en Markdown : la cause, la preuve, ce qui n'est pas prouvé, l'accès manquant. Toujours traité comme non fiable.
+_FR_: rapport d'enquête
+_Avoid_: digest (c'est le compte rendu d'une passe)
+
+**Alert key**:
+La chaîne stable qui désigne une alerte : deux alertes de même clé sont la même panne, et un ticket ouvert qui la porte évite d'en ouvrir un autre. Un rapport en porte une ou plusieurs.
+_FR_: clé d'alerte
+_Avoid_: fingerprint (terme d'un outil), identifiant
+
 ### Frontière
 
 **Verdict**:

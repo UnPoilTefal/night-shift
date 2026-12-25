@@ -313,6 +313,45 @@ func (f *Forge) PutIssue(ctx context.Context, repo, label, title, body string) (
 	return n, fmt.Sprintf("memforge://%s/issues/%d", repo, n), nil
 }
 
+// LabeledTickets implémente forge.TicketSource.
+func (f *Forge) LabeledTickets(ctx context.Context, repo, label string, closedSince time.Time) ([]forge.Ticket, error) {
+	if err := f.hook(ctx, "LabeledTickets"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ts []forge.Ticket
+	for _, i := range f.issues[repo] {
+		if !slices.Contains(i.Labels, label) || i.Closed && (closedSince.IsZero() || i.updated.Before(closedSince)) {
+			continue
+		}
+		t := i.Ticket
+		t.Closed = i.Closed
+		t.Labels = slices.Clone(i.Labels)
+		t.Comments = append(slices.Clone(i.Ticket.Comments), i.posted...)
+		ts = append(ts, t)
+	}
+	return ts, nil
+}
+
+// CreateLabeledIssue implémente forge.TicketSource ; l'issue est signée de
+// Bot.
+func (f *Forge) CreateLabeledIssue(ctx context.Context, repo, label, title, body string) (int, string, error) {
+	if err := f.hook(ctx, "CreateLabeledIssue"); err != nil {
+		return 0, "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := f.next(repo)
+	now := f.now()
+	f.issues[repo] = append(f.issues[repo], &Issue{
+		Ticket:  forge.Ticket{Repo: repo, Number: n, Title: title, Body: body, Author: Bot, AuthorAssociated: true, CreatedAt: now, Labels: f.label(repo, nil, label)},
+		updated: now,
+	})
+	f.created[repo] = append(f.created[repo], n)
+	return n, fmt.Sprintf("memforge://%s/issues/%d", repo, n), nil
+}
+
 // CreateIssue implémente forge.TicketSource ; l'URL rendue est
 // memforge://<dépôt>/issues/<n>.
 func (f *Forge) CreateIssue(ctx context.Context, repo, title, body string) (int, string, error) {

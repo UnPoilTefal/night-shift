@@ -88,6 +88,7 @@ type issue struct {
 	Title       string    `json:"title"`
 	Body        string    `json:"body"`
 	CreatedAt   time.Time `json:"created_at"`
+	State       string    `json:"state"`
 	PullRequest *struct{} `json:"pull_request"`
 	User        user      `json:"user"`
 	Association string    `json:"author_association"`
@@ -153,6 +154,7 @@ func (c *Client) ticket(ctx context.Context, repo string, i issue) (forge.Ticket
 	t := forge.Ticket{
 		Repo: repo, Number: i.Number, Title: i.Title, Body: i.Body,
 		Author: i.User.Login, AuthorAssociated: associated(i.Association), CreatedAt: i.CreatedAt,
+		Closed: i.State == "closed",
 	}
 	for _, l := range i.Labels {
 		t.Labels = append(t.Labels, l.Name)
@@ -382,6 +384,57 @@ func (c *Client) RemoveLabel(ctx context.Context, repo string, number int, label
 // Comment implémente forge.TicketSource.
 func (c *Client) Comment(ctx context.Context, repo string, number int, body string) error {
 	return c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/comments", repo, number), map[string]string{"body": body}, nil)
+}
+
+// LabeledTickets implémente forge.TicketSource : les issues ouvertes du
+// label, puis, si demandé, les fermées mises à jour depuis closedSince.
+func (c *Client) LabeledTickets(ctx context.Context, repo, label string, closedSince time.Time) ([]forge.Ticket, error) {
+	queries := []url.Values{{"state": {"open"}}}
+	if !closedSince.IsZero() {
+		queries = append(queries, url.Values{"state": {"closed"}, "since": {closedSince.UTC().Format(time.RFC3339)}})
+	}
+	var ts []forge.Ticket
+	for _, q := range queries {
+		q.Set("labels", label)
+		q.Set("per_page", "100")
+		for page := 1; ; page++ {
+			q.Set("page", fmt.Sprint(page))
+			var batch []issue
+			if err := c.do(ctx, http.MethodGet, "/repos/"+repo+"/issues?"+q.Encode(), nil, &batch); err != nil {
+				return nil, err
+			}
+			for _, i := range batch {
+				if i.PullRequest != nil {
+					continue
+				}
+				t, err := c.ticket(ctx, repo, i)
+				if err != nil {
+					return nil, err
+				}
+				ts = append(ts, t)
+			}
+			if len(batch) < 100 {
+				break
+			}
+		}
+	}
+	return ts, nil
+}
+
+// CreateLabeledIssue implémente forge.TicketSource. GitHub ignore sans
+// erreur les labels d'un jeton qui n'a pas le droit de les poser : la
+// réponse est donc vérifiée.
+func (c *Client) CreateLabeledIssue(ctx context.Context, repo, label, title, body string) (int, string, error) {
+	var out issue
+	if err := c.do(ctx, http.MethodPost, "/repos/"+repo+"/issues", map[string]any{"title": title, "body": body, "labels": []string{label}}, &out); err != nil {
+		return 0, "", err
+	}
+	for _, l := range out.Labels {
+		if strings.EqualFold(l.Name, label) {
+			return out.Number, out.HTMLURL, nil
+		}
+	}
+	return out.Number, out.HTMLURL, fmt.Errorf("issue %s ouverte sans le label %q : le jeton n'a pas le droit de le poser", out.HTMLURL, label)
 }
 
 // CreateIssue implémente forge.TicketSource.
