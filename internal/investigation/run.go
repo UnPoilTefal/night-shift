@@ -44,7 +44,8 @@ const (
 
 // Compose joint au rapport du modèle ce que le code a constaté : durée,
 // étapes, coût, sources inaccessibles, commandes lancées et refusées. run nil
-// dit que le modèle n'a pas été appelé.
+// dit que le modèle n'a pas été appelé. Ce qui est coupé garde son surplus
+// (Head), pour le contrôle des identifiants.
 func Compose(run *Run, down []string) string {
 	var b strings.Builder
 	b.WriteString("## Exécution\n")
@@ -58,7 +59,7 @@ func Compose(run *Run, down []string) string {
 	fmt.Fprintf(&b, "Durée : %s. Étapes : %s. Coût annoncé par le harnais : %s.\n",
 		run.Duration.Round(time.Second), known(run.Steps, "%d"), known(run.CostUSD, "%.2f $"))
 	if report := strings.TrimSpace(run.Report); report != "" {
-		b.WriteString("\n" + truncate(report, maxModelReport) + "\n")
+		b.WriteString("\n" + Head(report, maxModelReport) + "\n")
 	}
 	list := func(title string, commands []string, limit int) {
 		fmt.Fprintf(&b, "\n## %s\n", title)
@@ -70,7 +71,7 @@ func Compose(run *Run, down []string) string {
 				fmt.Fprintf(&b, "… et %d autres.\n", len(commands)-limit)
 				return
 			}
-			b.WriteString("- " + truncate(strings.Join(strings.Fields(c), " "), maxCommand) + "\n")
+			b.WriteString("- " + Head(strings.Join(strings.Fields(c), " "), maxCommand) + "\n")
 		}
 	}
 	list("Commandes lancées", run.Commands, maxCommands)

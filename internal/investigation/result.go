@@ -16,10 +16,10 @@ import (
 //   - la demande, au format des métadonnées de la publication, est écrite par
 //     le côté de confiance et montée en lecture seule chez l'agent ; les clés,
 //     la date et la révision ne viennent que d'elle ;
-//   - le résultat est écrit par l'étape agent dans un volume que le modèle
-//     peut aussi écrire : il est non fiable tout entier, et ne porte que
-//     l'empreinte de la demande à laquelle il répond, pour écarter celui d'une
-//     enquête précédente.
+//   - le résultat est écrit par l'étape agent, à partir de ce que le modèle
+//     rend : il est non fiable tout entier, et ne porte que l'empreinte de la
+//     demande à laquelle il répond, pour écarter celui d'une enquête
+//     précédente.
 
 // ResultFile est le nom du résultat dans le dossier de sortie de l'agent.
 const ResultFile = "result.json"
@@ -32,6 +32,9 @@ const (
 	Done = "done"
 )
 
+// ErrOtherRequest dit que le résultat lu répond à une autre demande.
+var ErrOtherRequest = errors.New("résultat d'une autre demande")
+
 // MaxResult borne la lecture d'un résultat.
 const MaxResult = 8 << 20
 
@@ -40,7 +43,9 @@ type Result struct {
 	// Request est l'empreinte de la demande (Input.ID).
 	Request string `json:"request"`
 	State   string `json:"state"`
-	// Failure dit pourquoi l'enquête n'a pas abouti ; non fiable.
+	// Failure dit pourquoi l'enquête n'a pas abouti ; non fiable. Comme dans
+	// Report, un texte coupé y garde un surplus que seul le contrôle des
+	// identifiants lit (Head, Tail).
 	Failure string `json:"failure,omitempty"`
 	// Report est le rapport Markdown ; non fiable.
 	Report string `json:"report,omitempty"`
@@ -78,7 +83,7 @@ func ReadResult(path, id string) (Result, error) {
 	case json.Unmarshal(b, &r) != nil || (r.State != Running && r.State != Done):
 		return Result{}, errors.New("résultat mal formé")
 	case r.Request != id:
-		return Result{}, errors.New("résultat d'une autre demande")
+		return Result{}, ErrOtherRequest
 	}
 	return r, nil
 }
@@ -113,6 +118,7 @@ func WriteResult(dir string, r Result) error {
 // WithResult complète une demande de ce que l'étape agent a rendu : rapport
 // et raison d'échec, rien d'autre.
 func (in Input) WithResult(r Result) Input {
+	in.folded = true
 	in.Report = r.Report
 	if len(in.Report) > MaxReport {
 		in.Report, in.Cut = in.Report[:MaxReport], true

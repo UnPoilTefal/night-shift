@@ -18,6 +18,10 @@ const (
 	maxTitle       = 200
 )
 
+// maxCutReport borne, en octets, ce qui est repris d'un rapport plus long que
+// MaxReport : le contrôle a lu au-delà, plus loin qu'un identifiant encodé.
+const maxCutReport = MaxReport - 1<<20
+
 // indent fait d'une ligne une ligne de bloc de code : ni mention, ni
 // référence, ni action rapide, ni HTML n'y sont interprétés, et aucun
 // contenu n'en sort.
@@ -93,6 +97,15 @@ func (c checker) screen(in Input) content {
 		}
 	}
 	if len(out.held) == 0 {
+		// Les coupes viennent après le contrôle, jamais avant.
+		if in.folded {
+			out.failure, out.report = fold(out.failure), fold(out.report)
+		}
+		if out.cut {
+			// La fin de ce qui a été lu peut porter le début d'un identifiant,
+			// que des caractères non publiés mettraient à portée du ticket.
+			out.report = strings.ToValidUTF8(out.report[:min(len(out.report), maxCutReport)], "\uFFFD")
+		}
 		return out
 	}
 	// Rien de ce que l'enquête a écrit librement ne sort, ni la raison de son

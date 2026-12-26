@@ -41,6 +41,9 @@ type Input struct {
 	Report string
 	// Cut dit que le rapport dépassait MaxReport et n'a pas été lu en entier.
 	Cut bool
+	// folded dit que Failure et Report viennent de l'étape agent, et peuvent
+	// porter un surplus (cut.go).
+	folded bool
 }
 
 // Bornes de l'entrée.
