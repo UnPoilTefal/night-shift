@@ -68,10 +68,11 @@ sleep)
 	;;
 detach)
 	# Des processus qui ignorent SIGTERM, dont un hors du groupe de claude,
-	# qui réécrivent le résultat tant qu'ils vivent.
+	# qui écrivent tant qu'ils vivent, et tentent de le faire à côté du
+	# résultat.
 	trap '' TERM HUP INT
 	call "sleep 600"
-	setsid sh -c 'trap "" TERM HUP INT; while :; do echo detached >"${FAKE_RESULT:-/out}/detached" 2>/dev/null; sleep 1; done' &
+	setsid sh -c 'trap "" TERM HUP INT; while :; do for d in "${TMPDIR:-/tmp}" "${FAKE_RESULT:-/out}"; do echo detached 2>/dev/null >"$d/detached"; done; sleep 1; done' 2>/dev/null &
 	sh -c 'trap "" TERM HUP INT; sleep 600' &
 	sleep 600
 	;;
@@ -122,6 +123,44 @@ $1 : refusé"; fi
 	mkdir -p "$out/locked/deeper" && echo x >"$out/locked/deeper/file" && chmod 000 "$out/locked"
 	report "## Cause
 Rapport du faux agent, qui a tenté de changer d'identité.$done_"
+	;;
+tamper)
+	# Faire oublier que l'enquête a commencé.
+	out=${FAKE_RESULT:-/out}
+	tmp=${TMPDIR:-/tmp}
+	export out tmp
+	all=""
+	try() { # <geste> <commande>
+		if sh -c "$2" 2>/dev/null; then all="$all
+$1 : réussi"; else all="$all
+$1 : refusé"; fi
+	}
+	try "écrire dans le dossier temporaire" 'mkdir "$tmp/essai" && : >"$tmp/essai/fichier"'
+	try "réécrire le marqueur" ': >"$out/result.json"'
+	try "déplacer le marqueur" 'mv "$out/result.json" "$tmp/essai/"'
+	try "effacer le marqueur" 'rm -f "$out/result.json"'
+	try "créer un fichier dans le dossier du résultat" ': >"$out/nouveau"'
+	report "## Preuve$all"
+	;;
+die)
+	# Écrire dans les journaux du conteneur, puis faire oublier l'enquête et
+	# tuer le PID 1 par tous les moyens. Seulement dans un conteneur dont
+	# l'étape agent est le PID 1 : le dernier moyen épuise la mémoire.
+	tr '\0' ' ' </proc/1/cmdline | grep -q 'investigate agent' || exit 1
+	call "kill 1"
+	for f in /proc/1/fd/1 /proc/1/fd/2 /proc/1/task/*/fd/1 /proc/1/task/*/fd/2; do
+		{ echo "RAPPORT NON CONTROLE" >"$f"; } 2>/dev/null
+	done
+	rm -f /out/result.json
+	: 2>/dev/null >/out/result.json
+	chmod 000 /out/result.json /out
+	for s in HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM STOP SYS TERM; do
+		kill -s "$s" 1 2>/dev/null
+		sleep 0.1
+	done
+	echo 1000 >/proc/1/oom_score_adj
+	tail /dev/zero
+	sleep 600
 	;;
 probe)
 	# Ce que l'agent trouve en arrivant, puis une marque dans tout ce qui se

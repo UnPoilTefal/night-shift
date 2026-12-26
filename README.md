@@ -86,7 +86,7 @@ A repository is opened to passes only through an **opt-in** (*Adhésion*): a fil
 
 ## Investigations: from alert to ticket
 
-A second, separate flow handles outages. `night-shift investigate agent` runs Claude Code on an alert, in a fresh read-only container with no forge token, under a time and step cap: it reads your cluster, metrics and logs through a proxy, and writes a report. `night-shift investigate publish`, a step with **no model**, turns it into a ticket, or a comment when the outage already has an open one. You write the request yourself: nothing watches for alerts yet ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
+A second, separate flow handles outages. `night-shift investigate agent` runs Claude Code on an alert, in a fresh read-only container with no forge token, under a time and step cap, and unable to touch its own result file or the container logs (Landlock): it reads your cluster, metrics and logs through a proxy, and writes a report. `night-shift investigate publish`, a step with **no model**, turns it into a ticket, or a comment when the outage already has an open one. You write the request yourself: nothing watches for alerts yet ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
 
 ```sh
 make images && cd examples/investigate    # after declaring your destinations and credentials

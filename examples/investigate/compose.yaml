@@ -89,8 +89,9 @@ services:
       # l'identité de l'enquête ni ce qu'on lui demande.
       - ./request:/request:ro
       - ./instructions.md:/etc/investigation/instructions.md:ro
-      # Le résultat, seul endroit persistant que l'agent écrit ; il est vidé
-      # avant chaque enquête.
+      # Le résultat, seul endroit persistant. L'étape agent l'écrit et le vide
+      # avant chaque enquête ; Claude Code et ses commandes ne peuvent pas y
+      # écrire (Landlock, Linux 5.13 ou plus).
       - result:/out
     tmpfs:
       - /tmp:uid=65532,gid=65532,mode=0700,size=256m

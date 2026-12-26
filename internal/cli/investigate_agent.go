@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/UnPoilTefal/night-shift/internal/confine"
 	"github.com/UnPoilTefal/night-shift/internal/harness/claude"
 	"github.com/UnPoilTefal/night-shift/internal/investigation"
 	"github.com/UnPoilTefal/night-shift/internal/sources"
@@ -41,9 +42,33 @@ var (
 	// jusqu'à une minute, le délai de redémarrage d'un conteneur qui vit moins
 	// de dix secondes.
 	minLife = 11 * time.Second
+	// confinement dit si le système sait confiner l'agent, et rend la commande
+	// qui le lance confiné, sans écriture sous le dossier du résultat.
+	confinement = func(result string) ([]string, error) {
+		if err := confine.Check(); err != nil {
+			return nil, err
+		}
+		self, err := os.Executable()
+		if err != nil {
+			return nil, errors.New("exécutable de night-shift introuvable")
+		}
+		return []string{self, "investigate", confineCommand, result}, nil
+	}
+	removeXattr = unix.Removexattr
 )
 
-const interrupted = "enquête interrompue avant son résultat : agent ou conteneur arrêté"
+// confineCommand est une commande interne : l'étape agent se relance par elle
+// pour se confiner, puis devenir Claude Code.
+const confineCommand = "confined"
+
+const (
+	interrupted = "enquête interrompue avant son résultat : agent ou conteneur arrêté"
+	unreadable  = "enquête non menée : le résultat laissé dans le volume est illisible, une vie précédente a pu être interrompue"
+)
+
+// errXattrs dit que le résultat est écrit, mais que des attributs étendus ou
+// des ACL restent sur son dossier.
+var errXattrs = errors.New("attributs étendus ou ACL du dossier du résultat non retirés")
 
 type agentOptions struct {
 	request, result, instructions, bin, model, auth string
@@ -88,6 +113,10 @@ func runInvestigateAgent(args []string, stdout, stderr io.Writer) int {
 	// Le résultat vidé avant l'enquête ne doit rien emporter d'autre.
 	case within(o.result, o.request) || within(o.result, o.instructions) || within(o.result, os.Getenv("HOME")):
 		return usageError("--result est un dossier à part : ni celui de la demande, de la consigne ou de HOME, ni un de leurs parents")
+	// L'agent confiné ne crée rien dans un parent du résultat (confine) : il
+	// lui faut son dossier temporaire et son HOME.
+	case within(os.TempDir(), o.result) || within(os.Getenv("HOME"), o.result) || within(os.Getenv("CLAUDE_CONFIG_DIR"), o.result):
+		return usageError("--result est hors du dossier temporaire, de HOME et de CLAUDE_CONFIG_DIR, où l'agent doit pouvoir écrire")
 	// L'agent tue, avant d'écrire son résultat, tous les processus qu'il peut
 	// atteindre : hors d'un conteneur à lui, ce serait la session de qui le
 	// lance.
@@ -102,8 +131,8 @@ func runInvestigateAgent(args []string, stdout, stderr io.Writer) int {
 	for {
 		in, err := investigation.LoadRequest(o.request)
 		switch {
-		case err == nil && writable(o.request):
-			return usageError("la demande est modifiable par l'agent : la monter en lecture seule")
+		case err == nil && replaceable(o.request):
+			return usageError("la demande est modifiable par l'agent, elle ou un dossier de son chemin : monter son dossier en lecture seule, hors de tout dossier que l'agent peut écrire")
 		case err != nil && !o.wait:
 			return usageError("demande : %v", err)
 		case err != nil:
@@ -115,17 +144,24 @@ func runInvestigateAgent(args []string, stdout, stderr io.Writer) int {
 		case !o.wait:
 			return investigate(ctx, o, in, stdout, stderr)
 		default:
+			// L'agent ne peut pas effacer le marqueur, mais il peut retirer les
+			// droits de ce qui appartient à son utilisateur.
+			restoreModes(o.result)
 			prev, rerr := investigation.ReadResult(filepath.Join(o.result, investigation.ResultFile), in.ID())
+			failure := interrupted
+			if rerr != nil {
+				failure = unreadable
+			}
 			switch {
-			case rerr != nil:
+			case errors.Is(rerr, os.ErrNotExist) || errors.Is(rerr, investigation.ErrOtherRequest):
 				code := investigate(ctx, o, in, stdout, stderr)
 				// Le résultat est écrit : seule la sortie attend.
 				pause(ctx, minLife-time.Since(started))
 				return code
-			case prev.State == investigation.Running:
-				// La vie précédente s'est arrêtée en route : la demande est
-				// close, pas rejouée aux frais du quota.
-				if err := finish(o.result, investigation.Result{Request: in.ID(), State: investigation.Done, Failure: interrupted}); err != nil {
+			case rerr != nil || prev.State == investigation.Running:
+				// La vie précédente s'est arrêtée en route, ou rien ne prouve le
+				// contraire : la demande est close, pas rejouée aux frais du quota.
+				if err := settle(o.result, investigation.Result{Request: in.ID(), State: investigation.Done, Failure: failure}, stderr); err != nil {
 					_, _ = fmt.Fprintf(stderr, "%s : écriture du résultat : %v\n", cmd, err)
 					return 1
 				}
@@ -136,6 +172,30 @@ func runInvestigateAgent(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
+}
+
+// replaceable dit si le processus peut changer ce qu'on lit à path : écrire le
+// fichier, ou remplacer une étape de son chemin, liens suivis ou non.
+func replaceable(path string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return true
+	}
+	for _, p := range []string{abs, resolved} {
+		for ; ; p = filepath.Dir(p) {
+			if writable(p) {
+				return true
+			}
+			if p == filepath.Dir(p) {
+				break
+			}
+		}
+	}
+	return false
 }
 
 // within dit si path est dir ou se trouve dessous.
@@ -158,7 +218,7 @@ func investigate(ctx context.Context, o agentOptions, in investigation.Input, st
 	res := investigation.Result{Request: in.ID(), State: investigation.Running}
 	// Le marqueur précède tout appel au modèle : sans dossier où écrire, rien
 	// n'est dépensé, et une vie interrompue reste dite.
-	if err := finish(o.result, res); err != nil {
+	if err := settle(o.result, res, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s : dossier du résultat : %v\n", cmd, err)
 		return 1
 	}
@@ -170,7 +230,7 @@ func investigate(ctx context.Context, o agentOptions, in investigation.Input, st
 	if err := killOthers(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s : arrêt des processus de l'agent : %v\n", cmd, err)
 	}
-	if err := finish(o.result, res); err != nil {
+	if err := settle(o.result, res, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s : écriture du résultat : %v\n", cmd, err)
 		return 1
 	}
@@ -203,6 +263,12 @@ func lead(ctx context.Context, o agentOptions, in investigation.Input, stdout, s
 	}
 	if k, found := passSecretFile(os.Environ()); found {
 		return refused("agent non démarré : la variable %s donne un secret des étapes de confiance", k), nil
+	}
+	// Sans confinement, l'agent effacerait le marqueur « en cours » et ferait
+	// rejouer sa demande, ou écrirait dans les journaux du conteneur.
+	confined, err := confinement(o.result)
+	if err != nil {
+		return refused("agent non démarré : %v", err), nil
 	}
 	instructions, err := os.ReadFile(o.instructions) // #nosec G304 -- chemin fourni par le déploiement
 	switch {
@@ -248,7 +314,7 @@ func lead(ctx context.Context, o agentOptions, in investigation.Input, stdout, s
 		return refused("agent non démarré : %v", err), down
 	}
 	var h investigation.Investigator = claude.Investigator{
-		Bin: o.bin, Dir: work, Model: o.model, MaxTurns: o.turns, Timeout: o.timeout, Env: env,
+		Launcher: confined, Bin: o.bin, Dir: work, Model: o.model, MaxTurns: o.turns, Timeout: o.timeout, Env: env,
 	}
 	run := h.Investigate(ctx, investigation.Question{Instructions: string(instructions), Prompt: prompt})
 	return outcome{Failure: run.Failure, called: &run}, down
@@ -368,29 +434,59 @@ func investigationPrompt(in investigation.Input, up, down []string) (string, err
 	return p, nil
 }
 
-// finish remplace tout le contenu du dossier du résultat par r : ce que
-// l'agent y a laissé, droits retirés, liens et attributs compris, disparaît.
-func finish(dir string, r investigation.Result) error {
-	if err := wipe(dir); err != nil {
-		return err
+// settle écrit r par finish ; ce qui reste sur le dossier sans empêcher
+// l'écriture est dit sur stderr.
+func settle(dir string, r investigation.Result, stderr io.Writer) error {
+	err := finish(dir, r)
+	if errors.Is(err, errXattrs) {
+		_, _ = fmt.Fprintf(stderr, "investigate agent : %v\n", err)
+		return nil
 	}
-	return investigation.WriteResult(dir, r)
+	return err
 }
 
-// wipe vide le dossier dir sans le supprimer, c'est un point de montage, et
-// remet ses droits et ses attributs étendus.
-func wipe(dir string) error {
+// finish remplace tout le contenu du dossier du résultat par r : ce que
+// l'agent y a laissé, droits retirés, liens et attributs compris, disparaît.
+// Le résultat précédent est remplacé d'un seul geste : le marqueur d'une
+// enquête en cours ne manque à aucun moment.
+func finish(dir string, r investigation.Result) error {
+	leftover, err := prepareResult(dir)
+	if err != nil {
+		return err
+	}
+	if err := investigation.WriteResult(dir, r); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() == investigation.ResultFile {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return errors.New("un reste d'une enquête précédente ne s'efface pas")
+		}
+	}
+	return leftover
+}
+
+// prepareResult rend le dossier dir utilisable : créé s'il manque, droits remis,
+// attributs étendus retirés, et rien d'autre qu'un fichier à la place du
+// résultat. leftover (errXattrs) n'empêche pas d'écrire.
+func prepareResult(dir string) (leftover, err error) {
 	if filepath.Clean(dir) == string(filepath.Separator) {
-		return errors.New("refus de vider la racine")
+		return nil, errors.New("refus de vider la racine")
 	}
 	fi, err := os.Lstat(dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return os.MkdirAll(dir, 0o755) // #nosec G301 -- lu par la publication
+		return nil, os.MkdirAll(dir, 0o755) // #nosec G301 -- lu par la publication
 	case err != nil:
-		return err
+		return nil, err
 	case !fi.IsDir():
-		return errors.New("le résultat doit être un dossier")
+		return nil, errors.New("le résultat doit être un dossier")
 	}
 	// Des droits retirés empêcheraient de lire ou de vider un dossier.
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -404,23 +500,55 @@ func wipe(dir string) error {
 		return cerr
 	})
 	if err != nil {
-		return err
+		// Sans l'erreur : elle citerait un nom que l'agent a pu choisir.
+		return nil, errors.New("les droits du dossier du résultat ne se remettent pas")
 	}
-	removeXattrs(dir)
-	return clearDirs([]string{dir})
+	// Avant l'écriture : une ACL par défaut passerait au résultat.
+	leftover = removeXattrs(dir)
+	result := filepath.Join(dir, investigation.ResultFile)
+	if fi, err := os.Lstat(result); err == nil && fi.IsDir() {
+		return leftover, os.RemoveAll(result)
+	}
+	return leftover, nil
+}
+
+// restoreModes rend lisibles le dossier du résultat et le résultat. Un échec
+// se verra à la lecture.
+func restoreModes(dir string) {
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return
+	}
+	_ = os.Chmod(dir, 0o755) // #nosec G302 -- lu par la publication
+	result := filepath.Join(dir, investigation.ResultFile)
+	if fi, err := os.Lstat(result); err == nil && fi.Mode().IsRegular() {
+		_ = os.Chmod(result, 0o644) // #nosec G302 -- idem
+	}
 }
 
 // removeXattrs retire les attributs étendus de dir, qui survivraient à son
-// contenu. Ceux que le système impose restent.
-func removeXattrs(dir string) {
+// contenu. Ceux que le système impose restent. L'erreur ne nomme aucun
+// attribut : l'agent en choisit les noms.
+func removeXattrs(dir string) error {
 	buf := make([]byte, 64<<10)
 	n, err := unix.Listxattr(dir, buf)
-	if err != nil || n <= 0 {
-		return
+	switch {
+	case errors.Is(err, unix.ENOTSUP):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w : lecture : %w", errXattrs, err)
 	}
+	var last error
+	left := 0
 	for _, name := range strings.Split(strings.TrimRight(string(buf[:n]), "\x00"), "\x00") {
-		if strings.HasPrefix(name, "user.") || strings.HasPrefix(name, "system.posix_acl_") {
-			_ = unix.Removexattr(dir, name)
+		if !strings.HasPrefix(name, "user.") && !strings.HasPrefix(name, "system.posix_acl_") {
+			continue
+		}
+		if err := removeXattr(dir, name); err != nil {
+			last, left = err, left+1
 		}
 	}
+	if left > 0 {
+		return fmt.Errorf("%w : %d, %w", errXattrs, left, last)
+	}
+	return nil
 }
