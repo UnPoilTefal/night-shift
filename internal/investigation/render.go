@@ -77,8 +77,8 @@ type content struct {
 
 // screen contrôle deux fois : ce que l'enquête a écrit, surplus compris, puis
 // le texte exact du ticket et du commentaire, chacun comme Publish le lira
-// avant l'envoi. Un identifiant trouvé à l'un ou à
-// l'autre moment retient le rapport ; il ne supprime jamais le ticket.
+// avant l'envoi. Un identifiant trouvé à l'un ou à l'autre moment retient le
+// rapport ; il ne supprime jamais le ticket.
 func (c checker) screen(in Input) content {
 	out := content{
 		id: in.ID(), marker: marker(in.ID(), in.Keys), at: in.At.UTC().Format(time.RFC3339),

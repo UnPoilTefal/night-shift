@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,7 +77,6 @@ func before64(end string) (value, form string, ok bool) {
 // supprime jamais le ticket. Le titre, fait des clés, n'en touche aucun : il
 // précède la marque.
 func TestNoFixedTextNextToTheAgentsPreventsTheTicket(t *testing.T) {
-	t.Parallel()
 	labels := []string{DefaultLabel, "Enquête", "x-FIN"}
 	at := time.Now()
 	publish := func(t *testing.T, in Input, label, value string, comment bool) (Outcome, error) {
@@ -96,82 +96,96 @@ func TestNoFixedTextNextToTheAgentsPreventsTheTicket(t *testing.T) {
 		}
 		return p.Publish(t.Context(), in)
 	}
+	var mu sync.Mutex
 	tried := map[string]int{}
-	for _, c := range placements {
-		for _, comment := range []bool{false, true} {
-			for _, label := range labels {
-				build := func(texts []string) Input {
-					in := c.input(texts)
-					in.Keys, in.At, in.AgentConfig = []string{"A/b/c"}, at, "x"
-					return in
-				}
-				// sent est ce qui part, mis bout à bout sans blancs.
-				sent := func(in Input) (flat string, labelAt int) {
-					got := checker{}.screen(in)
-					body := got.ticket()
-					if comment {
-						body = got.comment()
-					}
-					flat = stripSpaces(got.title() + body)
-					return flat + stripSpaces(label), len(flat)
-				}
-				var plain []string
-				for i, size := range c.sizes {
-					plain = append(plain, strings.Repeat(string([]rune(agentLetters)[i]), size))
-				}
-				flat, labelAt := sent(build(plain))
-				for i, size := range c.sizes {
-					letter := string([]rune(agentLetters)[i])
-					shown := strings.Count(flat, letter)
-					first, last := strings.Index(flat, letter), strings.LastIndex(flat, letter)+len(letter)
-					// put écrit s à la fin, ou au début, de ce qui est montré.
-					put := func(s string, end bool) Input {
-						texts := append([]string(nil), plain...)
-						n := len([]rune(s))
-						texts[i] = s + strings.Repeat(letter, size-n)
-						if end {
-							texts[i] = strings.Repeat(letter, shown-n) + s + strings.Repeat(letter, size-shown)
+	t.Run("textes", func(t *testing.T) {
+		for _, c := range placements {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				for _, comment := range []bool{false, true} {
+					for _, label := range labels {
+						build := func(texts []string) Input {
+							in := c.input(texts)
+							in.Keys, in.At, in.AgentConfig = []string{"A/b/c"}, at, "x"
+							return in
 						}
-						return build(texts)
-					}
-					check := func(form, value, glued string, in Input, inLabel bool) {
-						t.Helper()
-						if now, _ := sent(in); !strings.Contains(now, glued) {
-							t.Fatalf("%s, %s : %q n'est pas formé", c.name, form, glued)
+						// sent est ce qui part, mis bout à bout sans blancs.
+						sent := func(in Input) (flat string, labelAt int) {
+							got := checker{}.screen(in)
+							body := got.ticket()
+							if comment {
+								body = got.comment()
+							}
+							flat = stripSpaces(got.title() + body)
+							return flat + stripSpaces(label), len(flat)
 						}
-						out, err := publish(t, in, label, value, comment)
-						if err != nil {
-							t.Errorf("%s, commentaire %v, %s, %q : aucun ticket : %v", c.name, comment, form, glued, err)
-							return
+						var plain []string
+						for i, size := range c.sizes {
+							plain = append(plain, strings.Repeat(string([]rune(agentLetters)[i]), size))
 						}
-						// Le label part à part : il ne complète rien. Mais une
-						// partie d'identifiant est retenue dans un texte coupé.
-						if held := len(out.Held) > 0; held == inLabel && (!inLabel || shown == size) {
-							t.Errorf("%s, commentaire %v, %s, %q : retenu %q", c.name, comment, form, glued, out.Held)
-						}
-						if inLabel {
-							form += ", label"
-						}
-						tried[form]++
-					}
-					for n := 1; n <= 3; n++ {
-						const base = "faux-jeton-0123456789"
-						if next := []rune(flat[last:]); len(next) >= n {
-							end := string(next[:n])
-							inLabel := last+len(end) > labelAt
-							check("fin en clair", base+end, base+end, put(base, true), inLabel)
-							if value, form, ok := before64(end); ok {
-								check("fin en base64", value, form+end, put(form, true), inLabel)
+						flat, labelAt := sent(build(plain))
+						for i, size := range c.sizes {
+							letter := string([]rune(agentLetters)[i])
+							shown := strings.Count(flat, letter)
+							first, last := strings.Index(flat, letter), strings.LastIndex(flat, letter)+len(letter)
+							// put écrit s à la fin, ou au début, de ce qui est montré.
+							put := func(s string, end bool) Input {
+								texts := append([]string(nil), plain...)
+								n := len([]rune(s))
+								texts[i] = s + strings.Repeat(letter, size-n)
+								if end {
+									texts[i] = strings.Repeat(letter, shown-n) + s + strings.Repeat(letter, size-shown)
+								}
+								return build(texts)
+							}
+							check := func(form, value, glued string, in Input, inLabel bool) {
+								t.Helper()
+								if now, _ := sent(in); !strings.Contains(now, glued) {
+									t.Fatalf("%s, %s : %q n'est pas formé", c.name, form, glued)
+								}
+								out, err := publish(t, in, label, value, comment)
+								if err != nil {
+									t.Errorf("%s, commentaire %v, %s, %q : aucun ticket : %v", c.name, comment, form, glued, err)
+									return
+								}
+								// Le label part à part : il ne complète rien. Mais une
+								// partie d'identifiant est retenue dans un texte coupé.
+								if held := len(out.Held) > 0; held == inLabel && (!inLabel || shown == size) {
+									t.Errorf("%s, commentaire %v, %s, %q : retenu %q", c.name, comment, form, glued, out.Held)
+								}
+								if inLabel {
+									form += ", label"
+								}
+								mu.Lock()
+								tried[form]++
+								mu.Unlock()
+							}
+							for n := 1; n <= 3; n++ {
+								const base = "faux-jeton-0123456789"
+								if next := []rune(flat[last:]); len(next) >= n {
+									end := string(next[:n])
+									inLabel := last+len(end) > labelAt
+									if !inLabel && label != labels[0] {
+										break // les phrases ne dépendent pas du label
+									}
+									check("fin en clair", base+end, base+end, put(base, true), inLabel)
+									if value, form, ok := before64(end); ok {
+										check("fin en base64", value, form+end, put(form, true), inLabel)
+									}
+								}
+								if label != labels[0] {
+									continue
+								}
+								prev := []rune(flat[:first])
+								start := string(prev[len(prev)-n:])
+								check("début en clair", start+base, start+base, put(base, false), false)
 							}
 						}
-						prev := []rune(flat[:first])
-						start := string(prev[len(prev)-n:])
-						check("début en clair", start+base, start+base, put(base, false), false)
 					}
 				}
-			}
+			})
 		}
-	}
+	})
 	for _, form := range []string{"fin en clair", "fin en base64", "début en clair", "fin en clair, label", "fin en base64, label"} {
 		if tried[form] == 0 {
 			t.Errorf("%s : aucun essai", form)
