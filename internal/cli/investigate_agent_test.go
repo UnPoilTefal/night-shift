@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/UnPoilTefal/night-shift/internal/cli"
+	"github.com/UnPoilTefal/night-shift/internal/confine"
 	"github.com/UnPoilTefal/night-shift/internal/investigation"
 )
 
@@ -35,17 +36,23 @@ type inquiry struct {
 func newInquiry(t *testing.T) *inquiry {
 	cli.Relay(t, cli.RelayKnobs{Timeout: 30 * time.Second})
 	cli.FastSources(t)
+	cli.Confinement(t, nil)
 	i := &inquiry{t: t, dir: t.TempDir(), status: map[string]int{}}
+	cli.TrustAbove(t, i.dir)
 	for name, p := range map[string]*string{"request": &i.request, "instructions": &i.instructions} {
 		*p = filepath.Join(i.dir, name, name)
 		if err := os.MkdirAll(filepath.Dir(*p), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Avant l'effacement du dossier de test : la demande y est en lecture seule.
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(i.request), 0o700) })
 	i.out, i.log = filepath.Join(i.dir, "out"), filepath.Join(i.dir, "log")
 	i.planned, i.journal = filepath.Join(i.dir, "planned"), filepath.Join(i.dir, "journal")
 	i.result = filepath.Join(i.out, investigation.ResultFile)
-	for _, d := range []string{i.log, i.out} {
+	tmp := filepath.Join(i.dir, "tmp")
+	t.Setenv("TMPDIR", tmp)
+	for _, d := range []string{i.log, i.out, tmp} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -90,6 +97,9 @@ func newInquiry(t *testing.T) *inquiry {
 
 func (i *inquiry) write(path, content string) {
 	i.t.Helper()
+	if path == i.request {
+		_ = os.Chmod(filepath.Dir(path), 0o700)
+	}
 	_ = os.Remove(path)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		i.t.Fatal(err)
@@ -106,8 +116,10 @@ func (i *inquiry) ask(key, alert string) {
 		i.t.Fatal(err)
 	}
 	i.write(i.request, string(b))
-	if err := os.Chmod(i.request, 0o400); err != nil {
-		i.t.Fatal(err)
+	for path, mode := range map[string]os.FileMode{i.request: 0o400, filepath.Dir(i.request): 0o500} {
+		if err := os.Chmod(path, mode); err != nil {
+			i.t.Fatal(err)
+		}
 	}
 }
 
@@ -426,6 +438,33 @@ func TestInvestigateAgentRefusesToStart(t *testing.T) {
 	if code, out := i.agent(); code != 2 || !strings.Contains(out, "modifiable par l'agent") {
 		t.Errorf("demande modifiable : code %d\n%s", code, out)
 	}
+	// Non modifiable, mais dans un dossier où l'agent la remplacerait.
+	i.ask("Down/shop/api", "")
+	if err := os.Chmod(filepath.Dir(i.request), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := i.agent(); code != 2 || !strings.Contains(out, "modifiable par l'agent") || i.prompt() != "" {
+		t.Errorf("dossier de la demande modifiable : code %d\n%s", code, out)
+	}
+	// Derrière un dossier en lecture seule, mais que l'agent peut déplacer.
+	deep := filepath.Join(i.dir, "a", "b", "request")
+	if err := os.MkdirAll(filepath.Dir(deep), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(i.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deep, b, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(deep), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(deep), 0o700) })
+	if code, out := i.agent("--request", deep); code != 2 || !strings.Contains(out, "modifiable par l'agent") {
+		t.Errorf("parent du dossier modifiable : code %d\n%s", code, out)
+	}
 	i.ask("Down/shop/api", "")
 	for _, c := range []struct {
 		name, want string
@@ -434,6 +473,7 @@ func TestInvestigateAgentRefusesToStart(t *testing.T) {
 		{"résultat dans le dossier de la demande", "dossier à part", []string{"--result", filepath.Dir(i.request)}},
 		{"résultat parent de la consigne", "dossier à part", []string{"--result", i.dir}},
 		{"résultat à la racine", "dossier à part", []string{"--result", "/"}},
+		{"résultat sous le dossier temporaire", "hors du dossier temporaire", []string{"--result", filepath.Join(i.dir, "tmp", "out")}},
 		{"durée nulle", "positifs", []string{"--timeout", "0s"}},
 		{"étapes nulles", "positifs", []string{"--max-turns", "0"}},
 		{"authentification inconnue", "--auth", []string{"--auth", "autre"}},
@@ -447,6 +487,108 @@ func TestInvestigateAgentRefusesToStart(t *testing.T) {
 	cli.Relay(t, cli.RelayKnobs{RequirePID1: true})
 	if code, out := i.agent(); code != 2 || !strings.Contains(out, "PID 1") {
 		t.Errorf("hors PID 1 : code %d\n%s", code, out)
+	}
+}
+
+// Rien de ce qu'une vie interrompue peut laisser ne fait rejouer la demande.
+func TestNothingLeftBehindReplaysTheRequest(t *testing.T) {
+	const interrupted, unreadable = "enquête interrompue avant son résultat", "enquête non menée : le résultat laissé dans le volume est illisible"
+	for _, c := range []struct {
+		name, reason string
+		leave        func(t *testing.T, i *inquiry, id string)
+	}{
+		{"droits du dossier retirés", interrupted, func(t *testing.T, i *inquiry, id string) {
+			i.write(i.result, `{"request":"`+id+`","state":"running"}`)
+			if err := os.Chmod(i.out, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"droits du marqueur retirés", interrupted, func(t *testing.T, i *inquiry, id string) {
+			i.write(i.result, `{"request":"`+id+`","state":"running"}`)
+			if err := os.Chmod(i.result, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"marqueur vidé", unreadable, func(_ *testing.T, i *inquiry, _ string) { i.write(i.result, "") }},
+		{"marqueur remplacé par un lien", unreadable, func(t *testing.T, i *inquiry, _ string) {
+			if err := os.Symlink("/absent", i.result); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"marqueur remplacé par un dossier", unreadable, func(t *testing.T, i *inquiry, _ string) {
+			if err := os.MkdirAll(filepath.Join(i.result, "plein"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			i := newInquiry(t)
+			t.Cleanup(func() { _ = os.Chmod(i.out, 0o700) }) // #nosec G302 -- dossier de test
+			i.ask("Down/shop/api", "")
+			in, err := investigation.LoadRequest(i.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.leave(t, i, in.ID())
+			cli.Relay(t, cli.RelayKnobs{Timeout: 500 * time.Millisecond})
+			if code, out := i.agent("--wait"); code != 0 || i.prompt() != "" {
+				t.Fatalf("demande rejouée : code %d\n%s", code, out)
+			}
+			contains(t, i.publish(), c.reason)
+
+			// Le résultat d'une autre demande, lui, n'empêche pas la suivante.
+			cli.Relay(t, cli.RelayKnobs{Timeout: 30 * time.Second})
+			i.ask("Down/shop/web", "")
+			if code, out := i.agent("--wait"); code != 0 {
+				t.Fatalf("code %d\n%s", code, out)
+			}
+			contains(t, i.publish(), "Aucune panne")
+		})
+	}
+}
+
+// Sans confinement possible, le modèle n'est pas appelé, et le ticket le dit.
+func TestAgentNeedsItsConfinement(t *testing.T) {
+	i := newInquiry(t)
+	cli.Confinement(t, func(string) ([]string, error) { return nil, confine.ErrUnavailable })
+	i.ask("Down/shop/api", "")
+	if code, out := i.agent(); code != 0 || i.prompt() != "" {
+		t.Fatalf("code %d, prompt %q\n%s", code, i.prompt(), out)
+	}
+	contains(t, i.publish(), "agent non démarré : confinement impossible, Landlock est absent de ce noyau")
+}
+
+// Pendant l'enquête, l'agent n'écrit pas dans le dossier du résultat.
+func TestAgentRunsConfined(t *testing.T) {
+	if err := confine.Check(); err != nil {
+		t.Skip(err)
+	}
+	i := newInquiry(t)
+	i.ask("Down/shop/api", "fake-claude: tamper")
+	if code, out := i.agent(); code != 0 {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	ticket := i.publish()
+	contains(t, ticket, "effacer le marqueur : refusé", "réécrire le marqueur : refusé", "déplacer le marqueur : refusé",
+		"créer un fichier dans le dossier du résultat : refusé", "écrire dans le dossier temporaire : réussi")
+}
+
+// Les processus de l'agent sont tués entre la fin de Claude Code et
+// l'écriture du résultat.
+func TestOtherProcessesAreKilledBeforeTheResultIsWritten(t *testing.T) {
+	i := newInquiry(t)
+	i.ask("Down/shop/api", "")
+	kills := 0
+	cli.Relay(t, cli.RelayKnobs{Timeout: 30 * time.Second, Kill: func() error {
+		kills++
+		b, err := os.ReadFile(i.result)
+		if err != nil || !strings.Contains(string(b), `"state":"running"`) || i.prompt() == "" {
+			t.Errorf("tués trop tôt ou trop tard : %s %v", b, err)
+		}
+		return nil
+	}})
+	if code, out := i.agent(); code != 0 || kills != 1 {
+		t.Fatalf("code %d, %d arrêts\n%s", code, kills, out)
 	}
 }
 

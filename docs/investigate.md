@@ -15,7 +15,7 @@ The text written on the forge is in French, like the other night-shift comments.
 
 ## Run an investigation
 
-[`examples/investigate/`](../examples/investigate/) is a Docker Compose stack with three services: `agent`, its egress `proxy`, and `publish`, a dry run by default. It needs Docker Engine 28 or later.
+[`examples/investigate/`](../examples/investigate/) is a Docker Compose stack with three services: `agent`, its egress `proxy`, and `publish`, a dry run by default. It needs Docker Engine 28 or later, on a kernel with [Landlock](https://docs.kernel.org/userspace-api/landlock.html) (Linux 5.13 or later, `landlock` module active); without it, the agent does not start and the ticket says so.
 
 1. **Declare the destinations** in `egress.conf`: the metrics backend (Prometheus API), the logs backend (VictoriaLogs) and the cluster API, with its exact IP address and port.
 2. **Create a read-only account** on the cluster with [`rbac.yaml`](../examples/investigate/rbac.yaml).
@@ -39,9 +39,11 @@ The planned ticket is in the `publication` volume, under the path the command pr
 | File | Written by | The agent can |
 |---|---|---|
 | `request.json` | you, the trusted side | read it only (read-only mount) |
-| `result.json` | the agent step, in its own volume | write it: it is **untrusted** |
+| `result.json` | the agent step, from what Claude Code returns, in its own volume | choose the report in it, not write the file: it is **untrusted** |
 
 The request is [the metadata file](#the-metadata-file) of the publication, without `failure`. `publish --metadata request.json --result result.json` takes the alert keys, the time and the configuration revision **from the request only**. The result gives a report or a failure reason, and is accepted only for that very request. An agent that rewrites everything it can write still cannot choose which ticket gets its text.
+
+The agent step refuses to start if it can write the request, its folder, or any folder above it: whoever can write a folder can replace what it holds. So a request under `/tmp` or `HOME` is refused, **even as a read-only mount**: mount its folder read-only elsewhere, `/request` in the example.
 
 `--wait` (10 minutes by default) bounds the wait. A result that is still missing, unreadable, or for another request is **published as a failed investigation**: no silent error, no endless wait.
 
@@ -54,6 +56,18 @@ Write the request in one step (`mv`, as above). The same keys, time and revision
 With `--wait`, the agent waits for a new request, investigates, writes the result and exits; Docker restarts it on a clean container (read-only root, `tmpfs`, emptied result volume). Before writing the result, it kills every other process of the container, detached ones included, so it must run as PID 1 (`init: false`) and refuses to start otherwise. It also stays up at least 11 seconds: below 10, Docker doubles the restart delay, up to one minute.
 
 If the agent or the container dies mid-way, the next life closes the request as *interrupted* and does **not** call the model again. To retry, write a request with a new time.
+
+This holds against a hostile agent too. A `running` marker is written to the result volume before the model is called, and Claude Code and all its commands run confined by Landlock: they cannot write, replace or delete anything under `--result`. However the container dies, the marker is still there. They can still take permissions away from the volume; the next life restores them, and a marker it cannot read closes the request as well. What an agent can do to its own container:
+
+| Way | Effect | Investigations run |
+|---|---|---|
+| Signal PID 1, Linux 6.12 or later | Refused by Landlock | 1 |
+| Signal PID 1, older kernel | One restart, request closed. `TERM` is read as a container stop | 1 |
+| Exhaust the memory, so that the kernel kills PID 1 | One restart, request closed | 1 |
+| Exhaust the processes | Stopped at `--timeout`; if PID 1 dies of it, one restart, request closed | 1 |
+| Read or write PID 1 through `/proc/1/fd` or `/proc/1/mem` | Refused by Landlock | 1 |
+
+The marker is not forced to disk: a host that loses power within seconds of the start could lose it, and the request would run once more. The agent cannot cause that.
 
 ### Caps and failures
 
@@ -71,7 +85,7 @@ Before calling the model, the agent step tries each configured source. A refused
 | Source | The agent runs | Settings of the `agent` service |
 |---|---|---|
 | Cluster | `kubectl` | `NIGHT_SHIFT_KUBE_SERVER`, `NIGHT_SHIFT_KUBE_TOKEN_FILE`, `NIGHT_SHIFT_KUBE_CA_FILE` (empty: system authorities) |
-| Metrics | `metrics '<PromQL>' [lines]` | `NIGHT_SHIFT_METRICS_URL`, `_USER`, `_PASSWORD_FILE` or `_TOKEN_FILE` |
+| Metrics | `metrics '<PromQL>' [lines]`, one line per sample | `NIGHT_SHIFT_METRICS_URL`, `_USER`, `_PASSWORD_FILE` or `_TOKEN_FILE` |
 | Logs | `logs '<LogsQL>' [period] [lines]` | `NIGHT_SHIFT_LOGS_URL`, same suffixes |
 
 Model authentication is a subscription token (`CLAUDE_CODE_OAUTH_TOKEN_FILE`, `--auth subscription`) or an API key (`ANTHROPIC_API_KEY_FILE`, `--auth api-key`), as for the passes.
@@ -82,9 +96,9 @@ Model authentication is a subscription token (`CLAUDE_CODE_OAUTH_TOKEN_FILE`, `-
 - **The proxy** is its only way out. It admits the model API, the cluster API at its exact address, and `GET` on the query path of the metrics and logs backends. It does not limit what a query reads.
 - **It holds no forge token** and refuses to start with one.
 - **The model can read the credentials it is given** (model, cluster, metrics, logs). The publication holds a report that carries one, within [the limits below](#credentials-that-must-never-be-published). Make them read-only and short-lived.
-- **The report is untrusted.** While the investigation runs, the agent can write its own result file: a result read before the end may be forged, and an agent can sabotage its own investigation (stop it, or keep the container from finishing, which `--wait` turns into a published failure). It cannot change the identity of the investigation.
-- **The result volume is not size-bounded** on disk. A full disk fails the write, and the publication reports it.
-- Container logs carry only the investigation identifier, its state and the unreachable sources: never the report.
+- **The report is untrusted.** The agent chooses what it says, and can sabotage its own investigation ([how](#one-investigation-per-container-life)), which gives a published failure. It cannot write the result file itself, nor change the identity of the investigation.
+- **Container logs** carry the investigation identifier, its state, the unreachable sources and configuration errors: never the report. The agent's processes cannot write to them: Landlock closes `/proc/1/fd` to them. Do not give the container a terminal (`tty: true`): its device would be another way in.
+- **Landlock does not cover** permissions and extended attributes, which the agent can change on the result volume. The agent step resets them before each write, and says on stderr when an attribute or ACL stays.
 
 # Publishing a report
 
@@ -225,7 +239,7 @@ The label is checked when the publication reads the ticket: a label added betwee
 
 Give each identifier the investigation could see with `--credential NAME=file` (repeatable). **A file holds one value**: it is searched for as a whole, so a `.env`, a PEM block or a JSON document would let each of its parts through. Give one file per secret. The publication token is added by itself. If anything about to leave holds one of them, as is, split by blanks, control characters or complete ANSI sequences (see below), in base64 or base64url at any offset, or as `%XX`, the report, alert and failure reason are **held back**: the ticket names the identifier, never its value, and keys or revision that carry it are masked. An identifier that is unreadable, empty or shorter than 6 bytes holds the report too. The exit code is 0: the ticket was published. On a delegated ticket, the comment does not even say the report was held: the output and the verdict do.
 
-This is a safety net for known values, not a secret scanner. A value that is encoded otherwise (hex, compression, encryption, two layers of base64), or that you did not declare, goes through. So does a value split by characters that are invisible but not classed as such (U+034F, U+FE0F, U+2800, U+3164 among them), or by an invalid UTF-8 byte.
+This is a safety net for known values, not a secret scanner. A value that is encoded otherwise (hex, compression, encryption, two layers of base64), or that you did not declare, goes through. So does a part of a value: if the agent, or the tool it uses, cuts its output in the middle of a credential, only that part reaches the report. night-shift itself never does: `metrics` and `logs` cut long lines between two words, and what the agent step shortens (commands at 300 characters, report at 36,000, error output at its last 2,000) goes to the publication with the next 16,384 characters, checked and then dropped. So does a value split by characters that are invisible but not classed as such (U+034F, U+FE0F, U+2800, U+3164 among them), or by an invalid UTF-8 byte.
 
 **ANSI sequences.** Only two kinds are recognised, and only when complete: CSI (`ESC [`, parameters, final character, without intermediate bytes, so colours and cursor moves) and OSC (`ESC ]` … ended by BEL or `ESC \`, on one line). Any other or incomplete sequence (`ESC ( B`, which `tput sgr0` emits, `ESC M`, DCS, the one-byte CSI U+009B) only loses its control characters: the rest stays, so a value split by one goes through. The same removal applies to the quoted text, where a truncated CSI can take the first characters of a word glued to it, and an unterminated OSC the text up to a BEL or `ESC \` later on the same line.
 

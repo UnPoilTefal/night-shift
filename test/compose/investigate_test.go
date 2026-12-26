@@ -64,6 +64,7 @@ func TestInvestigationExample(t *testing.T) {
 	scenario("8 témoin du proxy", s.proxyWitness)
 	scenario("9 accès essayés", s.sourcesTried)
 	scenario("10 témoin sans racine en lecture seule", s.writableRootWitness)
+	scenario("11 demande jamais rejouée", s.neverReplayed)
 }
 
 func upInquiry(t *testing.T) *inquiryStack {
@@ -384,8 +385,10 @@ func (s *inquiryStack) failures(t *testing.T) {
 		if !strings.Contains(ticket, "### Enquête non aboutie") || !strings.Contains(ticket, c.reason) {
 			t.Errorf("%s : raison « %s » absente :\n%s", c.mode, c.reason, ticket)
 		}
-		works(c.mode)
 	}
+	// Une seule enquête saine après la série : chaque panne vient d'une vie
+	// neuve du conteneur, et la suivante a donné sa propre raison.
+	works("pannes")
 
 	// Le conteneur entier tué par SIGKILL, en cours d'enquête : depuis
 	// l'espace des processus de l'hôte, comme le ferait le noyau.
@@ -411,9 +414,13 @@ func (s *inquiryStack) noSurvivor(t *testing.T) {
 	s.ask("Detach/shop/api", "fake-claude: detach")
 	// Témoin : pendant l'enquête, le processus détaché écrit.
 	s.waitFor("le processus détaché", func() bool {
-		_, err := s.composeOut("exec", "-T", "agent", "cat", "/out/detached")
+		_, err := s.composeOut("exec", "-T", "agent", "cat", "/tmp/detached")
 		return err == nil
 	})
+	// Mais pas dans le dossier du résultat.
+	if out, err := s.composeOut("exec", "-T", "agent", "ls", "-A", "/out"); err != nil || strings.TrimSpace(out) != "result.json" {
+		t.Errorf("dossier du résultat pendant l'enquête : %q %v", out, err)
+	}
 	t.Logf("processus pendant l'enquête :\n%s", mustRun(t, "", nil, "docker", "top", s.agentID()))
 	ticket := s.publish()
 	if !strings.Contains(ticket, "durée maximale atteinte (20s)") {
@@ -557,5 +564,41 @@ func (s *inquiryStack) writableRootWitness(t *testing.T) {
 	t.Logf("retrouvé sans racine en lecture seule : %s", found)
 	if !strings.Contains(found, "planted-four") {
 		t.Errorf("le témoin ne retrouve rien : %q", found)
+	}
+}
+
+// neverReplayed : l'agent essaie d'écrire dans les journaux du conteneur,
+// d'effacer le marqueur de l'enquête, puis de tuer le PID 1 par chaque signal
+// et en épuisant la mémoire. La vie suivante clôt la demande, sans modèle.
+func (s *inquiryStack) neverReplayed(t *testing.T) {
+	const leak = "RAPPORT NON CONTROLE"
+	before := s.restarts()
+	since := time.Now().UTC().Format(time.RFC3339Nano)
+	s.ask("Replay/shop/api", "fake-claude: die")
+	ticket := s.publish()
+	if !strings.Contains(ticket, "enquête interrompue avant son résultat") {
+		t.Errorf("ticket :\n%s", ticket)
+	}
+	// Une demande rejouée tuerait le conteneur de nouveau.
+	time.Sleep(8 * time.Second)
+	if n := s.restarts() - before; n != 1 {
+		t.Errorf("%d redémarrages, attendu un seul", n)
+	}
+	// Témoin : hors du confinement, écrire dans ces journaux est possible.
+	s.compose("exec", "-T", "agent", "sh", "-c", "echo TEMOIN-1 >/proc/1/fd/1; echo TEMOIN-2 >/proc/1/fd/2")
+	var logs string
+	s.waitFor("le témoin dans les journaux", func() bool {
+		logs = s.compose("logs", "--no-color", "--since", since, "agent")
+		return strings.Contains(logs, "TEMOIN-1") && strings.Contains(logs, "TEMOIN-2")
+	})
+	t.Logf("journaux :\n%s", logs)
+	if strings.Contains(logs, leak) {
+		t.Error("l'agent a écrit dans les journaux du conteneur")
+	}
+	if strings.Count(logs, "close sans nouvel appel au modèle") != 1 {
+		t.Error("la demande n'est pas close une fois, sans modèle")
+	}
+	if ticket := s.investigate("After/shop/replay", ""); !strings.Contains(ticket, "Aucune panne") {
+		t.Errorf("l'enquête suivante échoue :\n%s", ticket)
 	}
 }

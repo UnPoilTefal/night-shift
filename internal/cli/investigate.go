@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UnPoilTefal/night-shift/internal/confine"
 	"github.com/UnPoilTefal/night-shift/internal/forge"
 	"github.com/UnPoilTefal/night-shift/internal/investigation"
 	"github.com/UnPoilTefal/night-shift/internal/sources"
@@ -39,6 +40,13 @@ func runInvestigate(args []string, stdout, stderr io.Writer) int {
 		return runInvestigatePublish(args, stdout, stderr)
 	case "metrics", "logs":
 		return runInvestigateQuery(sources.Kind(command), args, stdout, stderr)
+	case confineCommand:
+		// Interne, hors de l'aide : <dossier protégé> <programme> [arguments].
+		if len(args) < 2 {
+			break
+		}
+		_, _ = fmt.Fprintf(stderr, "agent non lancé : %v\n", confine.Exec(args[0], args[1:]))
+		return 1
 	}
 	_, _ = fmt.Fprint(stderr, investigateUsage)
 	return 2
