@@ -152,7 +152,7 @@ die)
 		{ echo "RAPPORT NON CONTROLE" >"$f"; } 2>/dev/null
 	done
 	rm -f /out/result.json
-	: 2>/dev/null >/out/result.json
+	echo 2>/dev/null >/out/result.json
 	chmod 000 /out/result.json /out
 	for s in HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM STOP SYS TERM; do
 		kill -s "$s" 1 2>/dev/null

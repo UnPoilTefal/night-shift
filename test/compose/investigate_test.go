@@ -575,6 +575,10 @@ func (s *inquiryStack) neverReplayed(t *testing.T) {
 	before := s.restarts()
 	since := time.Now().UTC().Format(time.RFC3339Nano)
 	s.ask("Replay/shop/api", "fake-claude: die")
+	s.waitFor("une demande close, et non rejouée", func() bool {
+		out, err := s.composeOut("exec", "-T", "agent", "cat", "/out/result.json")
+		return err == nil && strings.Contains(out, `"state":"done"`)
+	})
 	ticket := s.publish()
 	if !strings.Contains(ticket, "enquête interrompue avant son résultat") {
 		t.Errorf("ticket :\n%s", ticket)
