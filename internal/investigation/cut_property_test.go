@@ -1,6 +1,8 @@
 package investigation
 
 import (
+	"encoding/base64"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -28,13 +30,18 @@ func leakedRun(text string) int {
 // échoue.
 func planned(t *testing.T, in Input) (string, Outcome) {
 	t.Helper()
+	return plannedUnder(t, in, DefaultLabel)
+}
+
+func plannedUnder(t *testing.T, in Input, label string) (string, Outcome) {
+	t.Helper()
 	dir := t.TempDir()
 	secret := filepath.Join(dir, "secret")
 	if err := os.WriteFile(secret, []byte(cutSecret), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	in.Keys, in.At, in.AgentConfig = []string{"A/b/c"}, time.Now(), "x"
-	out, err := Publisher{Repo: "o/r", Label: DefaultLabel, Journal: filepath.Join(dir, "j"), DryRun: filepath.Join(dir, "p"),
+	out, err := Publisher{Repo: "o/r", Label: label, Journal: filepath.Join(dir, "j"), DryRun: filepath.Join(dir, "p"),
 		Credentials: []Credential{{Name: "cluster", Path: secret}}}.Publish(t.Context(), in)
 	if err != nil {
 		t.Errorf("aucun ticket : %v", err)
@@ -57,8 +64,15 @@ var noise = []string{
 	" ", "\n", "\r", "\r\n", "\u2028", "é",
 }
 
-// cuts sont toutes les coupes de night-shift. text rend ce qu'il coupe à la
-// position at ; un texte y est fait de before, puis de after.
+// tail rend ce que garde de s, écrit en une fois, le tampon de stderr.
+func tail(s string, limit int) string {
+	b := TailBuffer{Limit: limit}
+	_, _ = b.Write([]byte(s))
+	return b.String()
+}
+
+// cuts sont les coupes faites à l'intérieur d'un texte. input rend ce qui est
+// coupé à la position at ; un texte y est fait de before, puis de after.
 var cuts = []struct {
 	name  string
 	at    int
@@ -72,7 +86,15 @@ var cuts = []struct {
 	}},
 	// Coupée par le début : before est ce qui tombe.
 	{"stderr", -1999, func(b, a string) Input {
-		return Input{}.WithResult(Result{Failure: "l'agent a échoué : " + Tail(b+a, 2000)})
+		return Input{}.WithResult(Result{Failure: "l'agent a échoué : " + tail(b+a, 2000)})
+	}},
+	// Le tampon jette before, puis ce qui reste raccourcit : blancs de fin,
+	// bornes de surplus et octets invalides ne sont pas cités.
+	{"stderr, début jeté", 100, func(b, a string) Input {
+		const keep = (2000 + surplus) * 4
+		shrinks := []string{" ", "\n", surplusStart, surplusEnd, "\xff", "\x01", "z"}
+		filler := strings.Repeat(shrinks[len(b)%len(shrinks)], max(0, keep-len(a)))
+		return Input{}.WithResult(Result{Failure: "l'agent a échoué : " + tail(strings.Repeat("a", keep)+b+a+filler, 2000)})
 	}},
 	{"rapport du ticket", 59000, func(b, a string) Input { return Input{Report: b + a} }},
 	{"alerte", maxQuotedShort - 10, func(b, a string) Input { return Input{Metadata: Metadata{Alert: b + a}, Report: "ok"} }},
@@ -163,11 +185,49 @@ func TestNoCutLetsACredentialOut(t *testing.T) {
 	})
 }
 
+// checkLabel pose à la fin du ticket le début de l'identifiant, bruité, que le
+// label termine : un ticket est prévu, quoi qu'il en soit. Le début, que
+// l'agent a coupé lui-même, peut être publié.
+func checkLabel(t *testing.T, r *rand.Rand) {
+	t.Helper()
+	split := len(cutSecret) - 1 - r.IntN(20)
+	for cutSecret[split] == '-' {
+		split--
+	}
+	text := "vu " + cutSecret[:split]
+	for range r.IntN(3) {
+		text += noise[r.IntN(len(noise))]
+	}
+	in := []Input{
+		composed(Run{Report: "ok", Denials: []string{text}}),
+		{Report: text},
+		Input{}.WithResult(Result{Failure: text}),
+		{Metadata: Metadata{Alert: text}, Report: "ok " + text},
+	}[r.IntN(4)]
+	plannedUnder(t, in, cutSecret[split:])
+}
+
+func TestNoLabelPreventsTheTicket(t *testing.T) {
+	for seed := range uint64(200) {
+		checkLabel(t, rand.New(rand.NewPCG(seed, 141))) // #nosec G404 -- tirage rejouable
+		if t.Failed() {
+			t.Fatalf("graine %d", seed)
+		}
+	}
+}
+
 func FuzzNoCutLetsACredentialOut(f *testing.F) {
-	f.Add(uint64(1), uint8(0))
+	for i := range len(cuts) + 1 {
+		f.Add(uint64(1), uint8(i)) // #nosec G115 -- quelques coupes
+	}
 	f.Fuzz(func(t *testing.T, seed uint64, which uint8) {
-		c := cuts[int(which)%len(cuts)]
 		r := rand.New(rand.NewPCG(seed, 0)) // #nosec G404 -- idem
+		i := int(which) % (len(cuts) + 1)
+		if i == len(cuts) {
+			checkLabel(t, r)
+			return
+		}
+		c := cuts[i]
 		checkCut(t, c.name, c.input(around(r, c.at)))
 	})
 }
@@ -187,8 +247,8 @@ func TestSequenceAcrossACutHidesNoCredential(t *testing.T) {
 		"commande, jeton entier": composed(Run{Report: "ok", Commands: []string{"\x1b]" + split + pad(maxCommand) + "\x07"}}),
 		"rapport, partie":        composed(Run{Report: "\x1b]" + pad(maxModelReport-40) + split + "\x07"}),
 		"rapport, jeton entier":  composed(Run{Report: "\x1b]" + split + pad(maxModelReport) + "\x07"}),
-		"stderr":                 failed(Tail("\x1b]"+pad(1500)+split+"\x07"+pad(600), 2000)),
-		"stderr, partie":         failed(Tail("\x1b]"+pad(1500)+split+"\x07"+pad(1975), 2000)),
+		"stderr":                 failed(tail("\x1b]"+pad(1500)+split+"\x07"+pad(600), 2000)),
+		"stderr, partie":         failed(tail("\x1b]"+pad(1500)+split+"\x07"+pad(1975), 2000)),
 		"plus de 4 Mio":          big("\x1b]"+split, "\x07"),
 		// Une borne qui viendrait tout de même de l'agent.
 		"borne dans la séquence":    failed("\x1b]" + split + "\x02\x07\x03"),
@@ -202,18 +262,18 @@ func TestSequenceAcrossACutHidesNoCredential(t *testing.T) {
 	}
 }
 
-// Head et Tail ne laissent passer aucune borne écrite par l'agent : la
+// Head et TailBuffer ne laissent passer aucune borne écrite par l'agent : la
 // publication la prendrait pour une coupe.
 func TestCutsDropTheMarksTheAgentWrites(t *testing.T) {
 	const marks = surplusStart + surplusEnd
 	for _, s := range []string{"a" + surplusStart + "b" + surplusEnd + "c", strings.Repeat(marks+"d", 50)} {
 		want := unmarked.Replace(s)
-		for name, got := range map[string]string{"Head": Head(s, 100), "Tail": Tail(s, 100)} {
+		for name, got := range map[string]string{"Head": Head(s, 100), "TailBuffer": tail(s, 100)} {
 			if got != want {
 				t.Errorf("%s, sans coupe : %q", name, got)
 			}
 		}
-		for name, got := range map[string]string{"Head": Head(s, 2), "Tail": Tail(s, 2)} {
+		for name, got := range map[string]string{"Head": Head(s, 2), "TailBuffer": tail(s, 2)} {
 			if strings.Count(got, surplusStart) != 1 || strings.Count(got, surplusEnd) != 1 || unmarked.Replace(got) != want {
 				t.Errorf("%s, avec coupe : %q", name, got)
 			}
@@ -242,6 +302,53 @@ func TestPartOfACredentialIsHeldOnlyWhenTheTextIsChanged(t *testing.T) {
 	got := screened(t, Input{Report: "\x1b[31m" + part + "\x1b[0m"})
 	if len(got.held) != 1 || !strings.Contains(got.held[0], "une partie de l'identifiant « cluster »") {
 		t.Errorf("texte changé : retenu %q", got.held)
+	}
+}
+
+// Le seuil est de 12 octets, ni plus ni moins, et vaut pour toutes les formes
+// cherchées : base64, %XX, et valeur coupée par des blancs.
+func TestTwelveBytesOfACredentialAreHeldInEveryForm(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString([]byte(cutSecret))
+	hexed := func(s string) string {
+		var b strings.Builder
+		for _, c := range []byte(s) {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+		return b.String()
+	}
+	for name, part := range map[string]func(n int) string{
+		"en clair": func(n int) string { return cutSecret[:n] },
+		"milieu":   func(n int) string { return cutSecret[20 : 20+n] },
+		"base64":   func(n int) string { return encoded[8 : 8+n] },
+		"%XX":      func(n int) string { return hexed(cutSecret[:n]) },
+		"blancs":   func(n int) string { return strings.Join(strings.Split(cutSecret[:n], ""), " ") },
+	} {
+		for n, want := range map[int]int{11: 0, 12: 1} {
+			// Une couleur suffit à changer le texte.
+			if got := screened(t, Input{Report: "\x1b[31mvu\x1b[0m : " + part(n) + " !"}); len(got.held) != want {
+				t.Errorf("%s, %d octets : retenu %q", name, n, got.held)
+			}
+		}
+	}
+}
+
+// Ce que le tampon de stderr a jeté est une coupe, marquée, même quand ce qui
+// reste tient dans la borne ; sans rien jeter ni couper, rien ne change.
+func TestTailBufferNotesWhatItDropped(t *testing.T) {
+	const limit = 100
+	keep := (limit + surplus) * 4
+	long := strings.Repeat("a", 2*keep)
+	for name, c := range map[string]struct{ in, want string }{
+		"court":                   {" erreur \n", "erreur"},
+		"à la borne":              {strings.Repeat("b", limit), strings.Repeat("b", limit)},
+		"jeté, puis blancs":       {long + "fin" + strings.Repeat(" ", keep-3), surplusStart + surplusEnd + "fin"},
+		"jeté, reste à la borne":  {long + strings.Repeat("b", limit) + strings.Repeat(" ", keep-limit), surplusStart + "b" + surplusEnd + strings.Repeat("b", limit-1)},
+		"jeté, rien à citer":      {long + strings.Repeat(" ", keep), ""},
+		"jeté, bornes de surplus": {long + "fin" + strings.Repeat(surplusStart, keep-3), surplusStart + surplusEnd + "fin"},
+	} {
+		if got := tail(c.in, limit); got != c.want {
+			t.Errorf("%s : %.80q", name, got)
+		}
 	}
 }
 

@@ -32,20 +32,36 @@ func Head(s string, limit int) string {
 	return string(kept) + surplusStart + string(rest[:min(len(rest), surplus)]) + surplusEnd
 }
 
-// Tail garde les limit derniers caractères de s, marque de coupe comprise, et
-// le surplus qui précède.
-func Tail(s string, limit int) string {
-	r := []rune(unmarked.Replace(s))
-	if len(r) <= limit {
-		return string(r)
-	}
-	rest, kept := r[:len(r)-limit+1], r[len(r)-limit+1:]
-	return surplusStart + string(rest[max(0, len(rest)-surplus):]) + surplusEnd + string(kept)
+// TailBuffer garde la fin de ce qu'on lui écrit : les Limit derniers
+// caractères, marque de coupe comprise, et le surplus qui précède.
+type TailBuffer struct {
+	Limit int
+	b     []byte
+	// dropped dit que le début a été jeté : c'est une coupe, même si ce qui
+	// reste raccourcit ensuite sous Limit.
+	dropped bool
 }
 
-// TailBytes est le nombre d'octets de la fin d'un texte dont Tail a besoin
-// pour en garder limit caractères et leur surplus.
-func TailBytes(limit int) int { return (limit + surplus) * utf8.UTFMax }
+// Write implémente io.Writer.
+func (t *TailBuffer) Write(p []byte) (int, error) {
+	keep := (t.Limit + surplus) * utf8.UTFMax
+	t.b = append(t.b, p...)
+	if len(t.b) > 2*keep {
+		t.b, t.dropped = append(t.b[:0], t.b[len(t.b)-keep:]...), true
+	}
+	return len(p), nil
+}
+
+// String rend la fin du texte, sans ses blancs de début et de fin ; vide s'il
+// n'en reste rien à citer.
+func (t *TailBuffer) String() string {
+	r := []rune(strings.TrimSpace(unmarked.Replace(strings.ToValidUTF8(string(t.b), "\uFFFD"))))
+	if len(r) == 0 || (len(r) <= t.Limit && !t.dropped) {
+		return string(r)
+	}
+	at := max(0, len(r)-t.Limit+1)
+	return surplusStart + string(r[max(0, at-surplus):at]) + surplusEnd + string(r[at:])
+}
 
 // segment est un morceau d'un texte non fiable, publié ou non.
 type segment struct {

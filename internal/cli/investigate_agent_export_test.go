@@ -43,6 +43,14 @@ func TrustAbove(t testing.TB, dir string) {
 	t.Cleanup(func() { writable = prev })
 }
 
+// WritableRoot tient, le temps d'un test, la racine pour modifiable par l'agent.
+func WritableRoot(t testing.TB) {
+	t.Helper()
+	prev := writable
+	writable = func(path string) bool { return path == "/" || prev(path) }
+	t.Cleanup(func() { writable = prev })
+}
+
 // ReadOnlyMounts tient, le temps d'un test, ces dossiers et ce qu'ils portent
 // pour montés en lecture seule : un test n'a pas le droit de monter. Le droit
 // d'écriture, lui, reste vérifié pour de vrai.

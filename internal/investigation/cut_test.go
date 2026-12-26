@@ -40,7 +40,7 @@ func TestCredentialAcrossACutIsHeld(t *testing.T) {
 		"commande, 1 lettre": compose(Run{Report: "ok", Commands: []string{pad(maxCommand-2) + cutSecret}}),
 		"refus":              compose(Run{Report: "ok", Denials: []string{pad(maxCommand-20) + " " + cutSecret + " suite"}}),
 		"rapport":            compose(Run{Report: pad(maxModelReport-20) + "\n" + cutSecret + " suite"}),
-		"fin d'erreur":       Input{}.WithResult(Result{Failure: "échec : " + Tail("début "+cutSecret+pad(1980), 2000)}),
+		"fin d'erreur":       Input{}.WithResult(Result{Failure: "échec : " + tail("début "+cutSecret+pad(1980), 2000)}),
 	} {
 		got := screened(t, in)
 		if len(got.held) != 1 || !strings.Contains(got.held[0], "« cluster »") {
@@ -55,7 +55,7 @@ func TestCredentialAcrossACutIsHeld(t *testing.T) {
 // Sans identifiant, un texte long est publié comme avant, coupé à sa borne.
 func TestLongTextWithoutCredentialIsCutAndPublished(t *testing.T) {
 	run := Run{Report: strings.Repeat("b", 50000), Commands: []string{strings.Repeat("c", 400)}}
-	got := screened(t, Input{}.WithResult(Result{Report: Compose(&run, nil), Failure: Tail(strings.Repeat("d", 3000), 2000)}))
+	got := screened(t, Input{}.WithResult(Result{Report: Compose(&run, nil), Failure: tail(strings.Repeat("d", 3000), 2000)}))
 	if len(got.held) > 0 {
 		t.Fatalf("retenu : %q", got.held)
 	}

@@ -167,8 +167,15 @@ func (p Publisher) Publish(ctx context.Context, in Input) (Outcome, error) {
 	} else {
 		body = c.ticket()
 	}
-	// Dernier filet : rien ne part qui porte encore un identifiant.
-	if names := check.found(title, body, p.Label); len(names) > 0 {
+	// Dernier filet : rien ne part qui porte encore un identifiant. Le titre et
+	// le corps sont lus comme screen les a lus. Le label part dans un champ à
+	// part, et se contrôle seul : mis bout à bout avec le corps, il compléterait
+	// un identifiant que l'agent aurait écrit sans sa fin.
+	names := check.found(title, body)
+	if len(names) == 0 {
+		names = check.found(p.Label)
+	}
+	if len(names) > 0 {
 		return out, blocked{fmt.Errorf("rien n'est publié : le texte à envoyer porte l'identifiant %q", names)}
 	}
 
