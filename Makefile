@@ -102,8 +102,12 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 # images $(IMAGE_VERSION) construites par make images, contre une fausse
 # forge lancée sur l'hôte. Docker Engine 28 ou plus.
 .PHONY: test-compose
-test-compose: images ## Run the Compose example end-to-end (eleven scenarios) and the investigation one. Expects Docker Engine 28+.
-	NIGHT_SHIFT_E2E_VERSION=$(IMAGE_VERSION) go test -tags=compose ./test/compose/ -v -count=1 -timeout 30m
+test-compose: images ## Run the Compose example end-to-end (eleven scenarios). Expects Docker Engine 28+.
+	NIGHT_SHIFT_E2E_VERSION=$(IMAGE_VERSION) go test -tags=compose ./test/compose/ -skip '^TestInvestigationExample$$' -v -count=1 -timeout 30m
+
+.PHONY: test-investigate
+test-investigate: images ## Run the investigation example end-to-end (eleven scenarios). Expects Docker Engine 28+.
+	NIGHT_SHIFT_E2E_VERSION=$(IMAGE_VERSION) go test -tags=compose ./test/compose/ -run '^TestInvestigationExample$$' -v -count=1 -timeout 15m
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
