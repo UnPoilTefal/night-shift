@@ -116,7 +116,7 @@ func TestInvestigatePublishHoldsACredentialSplitByRemovedCharacters(t *testing.T
 	contains(t, b.one().Body, "    rouge, vu\n")
 }
 
-// Le dernier filet : le label n'est contrôlé que là.
+// Le dernier filet : le label, contrôlé seul, n'est contrôlé que là.
 func TestInvestigatePublishLastNetRefusesACredentialInWhatIsSent(t *testing.T) {
 	b := newBench(t)
 	code, stdout, stderr := b.publish(baseMeta("AlertA"), invReport,
@@ -129,6 +129,16 @@ func TestInvestigatePublishLastNetRefusesACredentialInWhatIsSent(t *testing.T) {
 	}
 	if strings.Contains(stderr, "relancer la même commande") {
 		t.Errorf("relancer échouerait de même : %s", stderr)
+	}
+}
+
+// Un identifiant fait de mots du ticket retenu : aucun ticket ne peut partir
+// sans le citer.
+func TestInvestigatePublishRefusesACredentialMadeOfFixedText(t *testing.T) {
+	b := newBench(t)
+	code, _, stderr := b.publish(baseMeta("AlertA"), "vu : Rapport retenu", "--credential", "modele="+b.file("s", "Rapport retenu"))
+	if code != 1 || len(b.tickets()) != 0 || !strings.Contains(stderr, "modele") {
+		t.Fatalf("code = %d, tickets = %d, %s", code, len(b.tickets()), stderr)
 	}
 }
 

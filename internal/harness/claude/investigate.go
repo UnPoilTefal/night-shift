@@ -158,28 +158,11 @@ func command(input json.RawMessage) string {
 }
 
 // maxStderr est ce qui est cité de la fin de stderr, et maxDetail du début d'un
-// autre détail d'échec, en caractères.
+// autre détail d'échec, en caractères : autant que le ticket en cite.
 const (
 	maxStderr = 2000
-	maxDetail = 2000
+	maxDetail = 4000
 )
-
-// tailBuffer garde la fin de ce qu'on lui écrit : ce qui en est cité, et le
-// surplus que lit le contrôle des identifiants.
-type tailBuffer struct{ b []byte }
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	keep := investigation.TailBytes(maxStderr)
-	t.b = append(t.b, p...)
-	if len(t.b) > 2*keep {
-		t.b = append(t.b[:0], t.b[len(t.b)-keep:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string {
-	return investigation.Tail(strings.TrimSpace(strings.ToValidUTF8(string(t.b), "\uFFFD")), maxStderr)
-}
 
 // Investigate implémente investigation.Investigator. À l'échéance, le groupe
 // de processus de Claude Code est tué ; ce qui s'en est détaché reste à tuer
@@ -210,7 +193,7 @@ func (c Investigator) Investigate(ctx context.Context, q investigation.Question)
 	// claude : elle n'est pas attendue au-delà.
 	cmd.WaitDelay = 2 * time.Second
 	var out stream
-	var stderr tailBuffer
+	stderr := investigation.TailBuffer{Limit: maxStderr}
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	start := time.Now()
 	err := cmd.Run()
@@ -278,7 +261,7 @@ func failure(err error, res *event, stderr string) string {
 		return "l'agent s'est arrêté sans résultat"
 	}
 	// Le modèle écrit ces textes : bornés, et sans les bornes d'un surplus, que
-	// Head retire. stderr les porte déjà (tailBuffer).
+	// Head retire. stderr les porte déjà (TailBuffer).
 	bounded := func(s string) string { return investigation.Head(strings.TrimSpace(s), maxDetail) }
 	var detail []string
 	if res != nil {

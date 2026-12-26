@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,17 @@ func TestFailureBoundsWhatTheModelWrites(t *testing.T) {
 		if cited, _, _ := strings.Cut(r.Failure, "\x02"); len(cited) > maxDetail+50 {
 			t.Errorf("%s : %d caractères cités", name, len(cited))
 		}
+	}
+	// Le texte d'une erreur aussi : il peut citer ce que l'agent a choisi.
+	if got := failure(errors.New(marked), nil, ""); got != "l'agent a échoué : avant milieu après fin" {
+		t.Errorf("erreur : %q", got)
+	}
+	if cited, _, _ := strings.Cut(failure(errors.New(long), nil, ""), "\x02"); len(cited) > maxDetail+50 {
+		t.Errorf("erreur : %d caractères cités", len(cited))
+	}
+	// Une cause citée loin dans un détail l'est encore dans la raison.
+	if got := failure(nil, &event{Result: strings.Repeat("a", 3500) + "CAUSE"}, ""); !strings.HasSuffix(got, "aCAUSE") {
+		t.Errorf("cause perdue : %.60q", got)
 	}
 	// Des bornes seules ne font pas un détail.
 	if got := failure(nil, &event{Result: "\x02\x03"}, "la vraie raison"); got != "l'agent a échoué : la vraie raison" {

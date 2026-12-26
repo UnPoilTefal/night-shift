@@ -76,7 +76,8 @@ type content struct {
 }
 
 // screen contrôle deux fois : ce que l'enquête a écrit, surplus compris, puis
-// le texte exact du ticket et du commentaire. Un identifiant trouvé à l'un ou à
+// le texte exact du ticket et du commentaire, chacun comme Publish le lira
+// avant l'envoi. Un identifiant trouvé à l'un ou à
 // l'autre moment retient le rapport ; il ne supprime jamais le ticket.
 func (c checker) screen(in Input) content {
 	out := content{
@@ -115,7 +116,9 @@ func (c checker) screen(in Input) content {
 				hold(part, c.parts(e.out))
 			}
 		}
-		hold(whole, c.found(out.title(), out.ticket(), out.comment()))
+		for _, body := range []string{out.ticket(), out.comment()} {
+			hold(whole, c.found(out.title(), body))
+		}
 	}
 	if len(out.held) == 0 {
 		return out

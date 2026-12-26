@@ -519,6 +519,11 @@ func TestRequestTheAgentCouldMakeWritableIsRefused(t *testing.T) {
 	link(filepath.Join(free, "to-mounted"), mounted, "through-free")
 	link("../free/../mounted/request", mounted, "across-free")
 	link("loop", mounted, "loop")
+	link(filepath.Join(mounted, "request"), mounted, "absolute")
+	if err := os.Mkdir(filepath.Join(free, "sub"), open); err != nil {
+		t.Fatal(err)
+	}
+	link("../free/sub", mounted, "to-sub")
 	for d, mode := range map[string]os.FileMode{mounted: locked, owned: locked} {
 		if err := os.Chmod(d, mode); err != nil {
 			t.Fatal(err)
@@ -532,6 +537,7 @@ func TestRequestTheAgentCouldMakeWritableIsRefused(t *testing.T) {
 	}{
 		{"montage en lecture seule", filepath.Join(mounted, "request"), false},
 		{"lien vers le même montage", filepath.Join(mounted, "same"), false},
+		{"lien absolu vers le même montage", filepath.Join(mounted, "absolute"), false},
 		{"propriétaire, sans droit d'écriture", filepath.Join(owned, "request"), true},
 		// Le fichier lu est protégé : seul le chemin donné ne l'est pas.
 		{"chemin donné dans un dossier modifiable", filepath.Join(free, "to-mounted"), true},
@@ -560,6 +566,14 @@ func TestRequestTheAgentCouldMakeWritableIsRefused(t *testing.T) {
 	t.Chdir(mounted)
 	if cli.Replaceable("request") || cli.Replaceable("./../mounted/request") {
 		t.Error("chemin relatif d'un montage en lecture seule : refusé")
+	}
+	// Le noyau lit free/request ; nettoyé, le chemin serait celui du montage.
+	if !cli.Replaceable("to-sub/../request") {
+		t.Error("« lien/.. » vers un dossier modifiable : accepté")
+	}
+	cli.WritableRoot(t)
+	if !cli.Replaceable(filepath.Join(mounted, "request")) {
+		t.Error("racine modifiable : acceptée")
 	}
 }
 
