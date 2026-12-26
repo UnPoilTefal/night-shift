@@ -43,6 +43,27 @@ func TrustAbove(t testing.TB, dir string) {
 	t.Cleanup(func() { writable = prev })
 }
 
+// ReadOnlyMounts tient, le temps d'un test, ces dossiers et ce qu'ils portent
+// pour montés en lecture seule : un test n'a pas le droit de monter. Le droit
+// d'écriture, lui, reste vérifié pour de vrai.
+func ReadOnlyMounts(t testing.TB, dirs ...string) {
+	t.Helper()
+	prev := readOnlyMount
+	readOnlyMount = func(path string) bool {
+		for _, dir := range dirs {
+			resolved, err := filepath.EvalSymlinks(dir)
+			if within(dir, path) || (err == nil && within(resolved, path)) {
+				return true
+			}
+		}
+		return prev(path)
+	}
+	t.Cleanup(func() { readOnlyMount = prev })
+}
+
+// Replaceable donne accès à la vérification du chemin d'une demande.
+func Replaceable(path string) bool { return replaceable(path) }
+
 // Confinement remplace le confinement de l'agent le temps d'un test. Un
 // système qui n'en a pas (macOS) s'en passe, sauf si le test en décide.
 func Confinement(t testing.TB, f func(string) ([]string, error)) {

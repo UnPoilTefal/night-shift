@@ -75,10 +75,12 @@ func TestLongTextWithoutCredentialIsCutAndPublished(t *testing.T) {
 // Un rapport reçu d'ailleurs, plus long que ce qui est lu : la fin de la
 // lecture ne doit pas porter la moitié d'un identifiant dans le ticket.
 func TestCredentialAcrossTheReadLimitIsNotPublished(t *testing.T) {
-	report := strings.Repeat("\x01", MaxReport-20) + cutSecret
-	got := screened(t, Input{Report: report[:MaxReport], Cut: true})
-	if n := leakedPart(got.ticket()); n > 5 {
-		t.Errorf("%d caractères de l'identifiant publiés", n)
+	for _, inside := range []int{20, 10} {
+		report := strings.Repeat("\x01", MaxReport-inside) + cutSecret
+		got := screened(t, Input{Report: report[:MaxReport], Cut: true})
+		if n := leakedPart(got.ticket()); n > 5 {
+			t.Errorf("%d caractères lus, %d publiés", inside, n)
+		}
 	}
 	// Ces deux caractères n'ont de sens que dans ce que rend l'étape agent.
 	if got := screened(t, Input{Report: "avant \x02milieu\x03 après"}); !strings.Contains(got.ticket(), "avant milieu après") {

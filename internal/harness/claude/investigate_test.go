@@ -32,3 +32,34 @@ func TestFailureKeepsWhatPrecedesTheTailOfStderr(t *testing.T) {
 		t.Errorf("%d caractères cités", len(cited))
 	}
 }
+
+// Le résultat et les erreurs du modèle, cités dans la raison d'un échec, sont
+// bornés, et aucune borne de surplus n'y vient de l'agent.
+func TestFailureBoundsWhatTheModelWrites(t *testing.T) {
+	const marked = "avant \x02milieu\x03 après \x02fin"
+	long := strings.Repeat("<", 4<<20-200)
+	for name, res := range map[string]*event{
+		"résultat": {Result: marked}, "erreurs": {Errors: []byte(marked)},
+	} {
+		if got := failure(nil, res, ""); got != "l'agent a échoué : avant milieu après fin" {
+			t.Errorf("%s : %q", name, got)
+		}
+	}
+	for name, res := range map[string]*event{"résultat": {Result: long}, "erreurs": {Errors: []byte(long)}} {
+		dir := t.TempDir()
+		r := investigation.Result{Request: "x", State: investigation.Done, Failure: failure(nil, res, "")}
+		if err := investigation.WriteResult(dir, r); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := investigation.ReadResult(filepath.Join(dir, investigation.ResultFile), "x"); err != nil {
+			t.Errorf("%s : %v", name, err)
+		}
+		if cited, _, _ := strings.Cut(r.Failure, "\x02"); len(cited) > maxDetail+50 {
+			t.Errorf("%s : %d caractères cités", name, len(cited))
+		}
+	}
+	// Des bornes seules ne font pas un détail.
+	if got := failure(nil, &event{Result: "\x02\x03"}, "la vraie raison"); got != "l'agent a échoué : la vraie raison" {
+		t.Errorf("bornes seules : %q", got)
+	}
+}

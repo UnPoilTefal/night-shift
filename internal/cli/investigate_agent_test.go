@@ -45,6 +45,7 @@ func newInquiry(t *testing.T) *inquiry {
 			t.Fatal(err)
 		}
 	}
+	cli.ReadOnlyMounts(t, filepath.Dir(i.request))
 	// Avant l'effacement du dossier de test : la demande y est en lecture seule.
 	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(i.request), 0o700) })
 	i.out, i.log = filepath.Join(i.dir, "out"), filepath.Join(i.dir, "log")
@@ -462,6 +463,7 @@ func TestInvestigateAgentRefusesToStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(deep), 0o700) })
+	cli.ReadOnlyMounts(t, filepath.Dir(deep))
 	if code, out := i.agent("--request", deep); code != 2 || !strings.Contains(out, "modifiable par l'agent") {
 		t.Errorf("parent du dossier modifiable : code %d\n%s", code, out)
 	}
@@ -487,6 +489,77 @@ func TestInvestigateAgentRefusesToStart(t *testing.T) {
 	cli.Relay(t, cli.RelayKnobs{RequirePID1: true})
 	if code, out := i.agent(); code != 2 || !strings.Contains(out, "PID 1") {
 		t.Errorf("hors PID 1 : code %d\n%s", code, out)
+	}
+}
+
+// Une demande que l'agent peut rendre modifiable est refusée : il en est
+// propriétaire, ou un lien de son chemin passe par un dossier qu'il écrit.
+func TestRequestTheAgentCouldMakeWritableIsRefused(t *testing.T) {
+	const locked, open = 0o500, 0o700
+	root := t.TempDir()
+	cli.TrustAbove(t, root)
+	// Trois dossiers de même contenu : monté en lecture seule, verrouillé par
+	// les seuls droits, et ouvert en écriture.
+	mounted, owned, free := filepath.Join(root, "mounted"), filepath.Join(root, "owned"), filepath.Join(root, "free")
+	for _, d := range []string{mounted, owned, free} {
+		if err := os.Mkdir(d, open); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "request"), []byte("{}"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target string, at ...string) {
+		if err := os.Symlink(target, filepath.Join(at...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("request", mounted, "same")
+	link(filepath.Join(mounted, "request"), free, "to-mounted")
+	link(filepath.Join(free, "to-mounted"), mounted, "through-free")
+	link("../free/../mounted/request", mounted, "across-free")
+	link("loop", mounted, "loop")
+	for d, mode := range map[string]os.FileMode{mounted: locked, owned: locked} {
+		if err := os.Chmod(d, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(d, open) })
+	}
+	cli.ReadOnlyMounts(t, mounted)
+	for _, c := range []struct {
+		name, path string
+		want       bool
+	}{
+		{"montage en lecture seule", filepath.Join(mounted, "request"), false},
+		{"lien vers le même montage", filepath.Join(mounted, "same"), false},
+		{"propriétaire, sans droit d'écriture", filepath.Join(owned, "request"), true},
+		// Le fichier lu est protégé : seul le chemin donné ne l'est pas.
+		{"chemin donné dans un dossier modifiable", filepath.Join(free, "to-mounted"), true},
+		// Le chemin donné et le fichier lu sont protégés, pas le lien entre eux.
+		{"lien par un dossier modifiable", filepath.Join(mounted, "through-free"), true},
+		{"lien dont la cible traverse un dossier modifiable", filepath.Join(mounted, "across-free"), true},
+		{"lien sans fin", filepath.Join(mounted, "loop"), true},
+		{"absente", filepath.Join(mounted, "absent"), true},
+	} {
+		if got := cli.Replaceable(c.path); got != c.want {
+			t.Errorf("%s : modifiable = %v", c.name, got)
+		}
+	}
+	// Le chemin donné est protégé, le fichier où il mène ne l'est pas.
+	if err := os.Chmod(mounted, open); err != nil {
+		t.Fatal(err)
+	}
+	link(filepath.Join(owned, "request"), mounted, "to-owned")
+	if err := os.Chmod(mounted, locked); err != nil {
+		t.Fatal(err)
+	}
+	if !cli.Replaceable(filepath.Join(mounted, "to-owned")) {
+		t.Error("lien vers un fichier dont l'agent est propriétaire : accepté")
+	}
+	// Relatif, et « lien/.. » lu comme le noyau.
+	t.Chdir(mounted)
+	if cli.Replaceable("request") || cli.Replaceable("./../mounted/request") {
+		t.Error("chemin relatif d'un montage en lecture seule : refusé")
 	}
 }
 
