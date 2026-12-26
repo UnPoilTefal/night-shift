@@ -29,6 +29,9 @@ const indent = "    "
 
 const redacted = "[retenu]"
 
+// unreadableReason remplace une raison d'échec dont le nettoyage ne laisse rien.
+const unreadableReason = "raison illisible"
+
 // withheld est la phrase d'un commentaire qui ne recopie rien de l'enquête.
 const withheld = "Le rapport n'est pas recopié ici, parce que le ticket est confié à une passe : il reste dans le fichier de l'exécution."
 
@@ -72,13 +75,23 @@ type content struct {
 	cut                    bool
 }
 
+// screen contrôle deux fois : ce que l'enquête a écrit, surplus compris, puis
+// le texte exact du ticket et du commentaire. Un identifiant trouvé à l'un ou à
+// l'autre moment retient le rapport ; il ne supprime jamais le ticket.
 func (c checker) screen(in Input) content {
 	out := content{
 		id: in.ID(), marker: marker(in.ID(), in.Keys), at: in.At.UTC().Format(time.RFC3339),
 		keys: slices.Clone(in.Keys), config: in.AgentConfig,
-		failure: in.Failure, alert: in.Alert, report: in.Report, cut: in.Cut,
 	}
 	out.held = slices.Clone(c.unusable)
+	hold := func(format string, names []string) {
+		for _, name := range names {
+			if reason := fmt.Sprintf(format, name); !slices.Contains(out.held, reason) {
+				out.held = append(out.held, reason)
+			}
+		}
+	}
+	const whole, part = "il contient la valeur de l'identifiant « %s »", "il contient une partie de l'identifiant « %s », que la mise en forme du ticket a pu séparer du reste"
 	// Un identifiant peut être réparti entre une clé, ou les clés mises bout
 	// à bout, et la révision, dans un ordre ou dans l'autre.
 	joined := strings.Join(in.Keys, "")
@@ -89,23 +102,22 @@ func (c checker) screen(in Input) content {
 		splitKey[i] = len(names) > 0
 		split = append(split, names...)
 	}
-	leaked := c.found(append(slices.Clone(in.Keys), out.config, in.Failure, in.Alert, in.Report)...)
-	for _, name := range append(leaked, split...) {
-		reason := fmt.Sprintf("il contient la valeur de l'identifiant « %s »", name)
-		if !slices.Contains(out.held, reason) {
-			out.held = append(out.held, reason)
+	failure, alert, report := in.excerpts()
+	hold(whole, c.found(append(slices.Clone(in.Keys), out.config, failure.raw, alert.raw, report.raw)...))
+	hold(whole, split)
+	if len(out.held) == 0 {
+		out.failure, out.alert, out.report, out.cut = failure.out, alert.out, report.out, in.Cut
+		if in.Failure != "" && strings.TrimSpace(out.failure) == "" {
+			out.failure = unreadableReason
 		}
+		for _, e := range []excerpt{failure, alert, report} {
+			if e.changed {
+				hold(part, c.parts(e.out))
+			}
+		}
+		hold(whole, c.found(out.title(), out.ticket(), out.comment()))
 	}
 	if len(out.held) == 0 {
-		// Les coupes viennent après le contrôle, jamais avant.
-		if in.folded {
-			out.failure, out.report = fold(out.failure), fold(out.report)
-		}
-		if out.cut {
-			// La fin de ce qui a été lu peut porter le début d'un identifiant,
-			// que des caractères non publiés mettraient à portée du ticket.
-			out.report = strings.ToValidUTF8(out.report[:min(len(out.report), maxCutReport)], "\uFFFD")
-		}
 		return out
 	}
 	// Rien de ce que l'enquête a écrit librement ne sort, ni la raison de son
@@ -121,6 +133,24 @@ func (c checker) screen(in Input) content {
 		}
 	}
 	return out
+}
+
+// excerpts rend les trois textes non fiables d'une enquête.
+func (in Input) excerpts() (failure, alert, report excerpt) {
+	// Hors de ce que rend l'étape agent, les bornes d'un surplus n'ont pas de
+	// sens particulier.
+	split := func(s string) []segment { return []segment{{text: s}} }
+	if in.folded {
+		split = segments
+	}
+	kept := split(in.Report)
+	if in.Cut {
+		// La fin de ce qui a été lu peut porter le début d'un identifiant, que
+		// des caractères non publiés mettraient à portée du ticket.
+		limit := min(len(in.Report), maxCutReport)
+		kept = append(split(in.Report[:limit]), segment{text: in.Report[limit:], dropped: true})
+	}
+	return excerptOf(split(in.Failure)...), excerptOf(segment{text: in.Alert}), excerptOf(kept...)
 }
 
 // across rend les identifiants que a et b ne portent qu'ensemble.
@@ -202,11 +232,12 @@ func (c content) body(intro string) string {
 	return b.String()
 }
 
-// quote rend s en bloc de code indenté d'au plus max caractères.
+// quote rend s, déjà nettoyé (excerptOf), en bloc de code indenté d'au plus
+// limit caractères.
 func quote(s string, limit int) (string, bool) {
 	var b strings.Builder
 	used := 0
-	for _, line := range strings.Split(strings.Trim(clean(s), "\n"), "\n") {
+	for _, line := range strings.Split(strings.Trim(s, "\n"), "\n") {
 		n := len(indent) + utf8.RuneCountInString(line) + 1
 		if used+n > limit {
 			if room := limit - used - len(indent) - 2; room > 0 {
@@ -220,12 +251,20 @@ func quote(s string, limit int) (string, bool) {
 	return b.String(), false
 }
 
-// clean ramène toutes les fins de ligne à \n, pour qu'aucune ne commence une
-// ligne sans indentation, et retire les séquences d'échappement, les
-// caractères de contrôle et ceux qui renversent le sens de lecture.
+// clean rend s tel qu'il serait cité, sans coupe : fins de ligne ramenées à
+// \n, séquences d'échappement et caractères non imprimables retirés.
 func clean(s string) string {
 	// Les fins de ligne d'abord : aucune séquence n'en traverse une.
-	s = ansi.ReplaceAllString(lineEnds.Replace(strings.ToValidUTF8(s, "\uFFFD")), "")
+	return printable(ansi.ReplaceAllString(normalize(s), ""))
+}
+
+// normalize ramène toutes les fins de ligne à \n, pour qu'aucune ne commence
+// une ligne sans indentation.
+func normalize(s string) string { return lineEnds.Replace(strings.ToValidUTF8(s, "\uFFFD")) }
+
+// printable retire les caractères de contrôle et ceux qui renversent le sens
+// de lecture.
+func printable(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
 			return -1

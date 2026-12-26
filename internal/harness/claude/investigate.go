@@ -157,8 +157,12 @@ func command(input json.RawMessage) string {
 	return string(input)
 }
 
-// maxStderr est ce qui est cité de la fin de stderr, en caractères.
-const maxStderr = 2000
+// maxStderr est ce qui est cité de la fin de stderr, et maxDetail du début d'un
+// autre détail d'échec, en caractères.
+const (
+	maxStderr = 2000
+	maxDetail = 2000
+)
 
 // tailBuffer garde la fin de ce qu'on lui écrit : ce qui en est cité, et le
 // surplus que lit le contrôle des identifiants.
@@ -273,13 +277,16 @@ func failure(err error, res *event, stderr string) string {
 	if err == nil && res == nil {
 		return "l'agent s'est arrêté sans résultat"
 	}
+	// Le modèle écrit ces textes : bornés, et sans les bornes d'un surplus, que
+	// Head retire. stderr les porte déjà (tailBuffer).
+	bounded := func(s string) string { return investigation.Head(strings.TrimSpace(s), maxDetail) }
 	var detail []string
 	if res != nil {
-		detail = append(detail, res.Result, string(res.Errors))
+		detail = append(detail, bounded(res.Result), bounded(string(res.Errors)))
 	}
 	detail = append(detail, stderr)
 	if err != nil {
-		detail = append(detail, err.Error())
+		detail = append(detail, bounded(err.Error()))
 	}
 	for _, d := range detail {
 		if d = strings.TrimSpace(d); d != "" {

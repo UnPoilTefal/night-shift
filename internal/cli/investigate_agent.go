@@ -33,8 +33,17 @@ const (
 
 // Réglages que les tests resserrent.
 var (
-	// writable dit si le processus peut écrire le fichier.
-	writable = func(path string) bool { return unix.Access(path, unix.W_OK) == nil }
+	// writable dit si le processus peut écrire le fichier, ou s'en donner le
+	// droit : le propriétaire change le mode quand il veut, sauf sur un montage
+	// en lecture seule.
+	writable = func(path string) bool {
+		return unix.Access(path, unix.W_OK) == nil || (owned(path) && !readOnlyMount(path))
+	}
+	readOnlyMount = func(path string) bool {
+		var st unix.Statfs_t
+		// ST_RDONLY sous Linux, MNT_RDONLY sous macOS : le même bit.
+		return unix.Statfs(path, &st) == nil && st.Flags&1 != 0
+	}
 	// sourceRetry est l'attente avant de réessayer une source injoignable : le
 	// proxy de sortie démarre en même temps que l'agent.
 	sourceRetry = 2 * time.Second
@@ -132,7 +141,7 @@ func runInvestigateAgent(args []string, stdout, stderr io.Writer) int {
 		in, err := investigation.LoadRequest(o.request)
 		switch {
 		case err == nil && replaceable(o.request):
-			return usageError("la demande est modifiable par l'agent, elle ou un dossier de son chemin : monter son dossier en lecture seule, hors de tout dossier que l'agent peut écrire")
+			return usageError("la demande est modifiable par l'agent, elle ou un dossier de son chemin (droit d'écriture, ou propriétaire) : monter son dossier en lecture seule, hors de tout dossier que l'agent peut écrire")
 		case err != nil && !o.wait:
 			return usageError("demande : %v", err)
 		case err != nil:
@@ -174,26 +183,61 @@ func runInvestigateAgent(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+// owned dit si le fichier appartient à l'utilisateur du processus ; un fichier
+// illisible est tenu pour sien.
+func owned(path string) bool {
+	var st unix.Stat_t
+	return unix.Lstat(path, &st) != nil || int(st.Uid) == os.Geteuid()
+}
+
+// maxLinks borne les liens suivis sur un chemin, comme le noyau.
+const maxLinks = 40
+
 // replaceable dit si le processus peut changer ce qu'on lit à path : écrire le
-// fichier, ou remplacer une étape de son chemin, liens suivis ou non.
+// fichier, ou remplacer une étape de son chemin. Elle suit le chemin comme le
+// noyau, un nom à la fois : chaque dossier traversé est vérifié, ceux où mène
+// un lien compris. Un lien ne se modifie pas, il se remplace : c'est son
+// dossier qui compte.
 func replaceable(path string) bool {
-	abs, err := filepath.Abs(path)
-	if err != nil {
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return true
+		}
+		// Sans nettoyer le chemin : « lien/.. » n'est pas le dossier du lien.
+		path = wd + "/" + path
+	}
+	at, links := "/", 0
+	if writable(at) {
 		return true
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return true
-	}
-	for _, p := range []string{abs, resolved} {
-		for ; ; p = filepath.Dir(p) {
-			if writable(p) {
+	for todo := strings.Split(path, "/"); len(todo) > 0; {
+		name := todo[0]
+		todo = todo[1:]
+		if name == "" || name == "." {
+			continue
+		}
+		// at ne porte aucun lien : son parent est celui du noyau.
+		next := filepath.Join(at, name)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			return true
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			if writable(next) {
 				return true
 			}
-			if p == filepath.Dir(p) {
-				break
-			}
+			at = next
+			continue
 		}
+		target, err := os.Readlink(next)
+		if links++; err != nil || links > maxLinks {
+			return true
+		}
+		if filepath.IsAbs(target) {
+			at = "/"
+		}
+		todo = append(strings.Split(target, "/"), todo...)
 	}
 	return false
 }

@@ -66,21 +66,59 @@ func newChecker(creds []Credential) checker {
 // found rend les noms des identifiants présents dans l'un des textes, ou à
 // cheval sur plusieurs : tel quel, sans espaces ni retours à la ligne, en
 // base64 ou base64url aux trois décalages, ou en %XX. Il les cherche dans le
-// texte brut et dans le texte tel qu'il serait publié (clean).
+// texte brut, dans le texte tel qu'il serait publié (clean), et dans le texte
+// sans ses seuls caractères de contrôle, où une séquence ne cache rien.
 func (c checker) found(texts ...string) []string {
 	all := strings.Join(texts, "\n")
-	var variants []string
-	for _, text := range []string{all, clean(all)} {
-		decoded, flat := percentDecode(text), stripSpaces(text)
-		// flat puis décodage : un %XX coupé par un retour à la ligne.
-		variants = append(variants, text, decoded, flat, stripSpaces(decoded), percentDecode(flat))
-	}
+	views := slices.Concat(readings(all), readings(clean(all)), readings(printable(all)))
 	var out []string
 	for i, forms := range c.forms {
 		if slices.ContainsFunc(forms, func(form string) bool {
-			return slices.ContainsFunc(variants, func(v string) bool { return strings.Contains(v, form) })
+			return slices.ContainsFunc(views, func(v string) bool { return strings.Contains(v, form) })
 		}) && !slices.Contains(out, c.names[i]) {
 			out = append(out, c.names[i])
+		}
+	}
+	return out
+}
+
+// readings sont les lectures d'un texte où un identifiant est cherché.
+func readings(text string) []string {
+	decoded, flat := percentDecode(text), stripSpaces(text)
+	// flat puis décodage : un %XX coupé par un retour à la ligne.
+	return []string{text, decoded, flat, stripSpaces(decoded), percentDecode(flat)}
+}
+
+// minPart est la longueur, en octets, à partir de laquelle une partie d'un
+// identifiant est retenue ; plus courte, elle se trouverait dans un rapport
+// innocent.
+const minPart = 12
+
+// parts rend les noms des identifiants dont le texte porte au moins minPart
+// octets de suite. Elle sert aux textes que la publication a coupés ou
+// nettoyés : ce qu'elle en retire peut séparer un identifiant de son reste.
+func (c checker) parts(text string) []string {
+	owners := map[string][]int{}
+	for i, forms := range c.forms {
+		for _, form := range forms {
+			for at := 0; at+minPart <= len(form); at++ {
+				if w := form[at : at+minPart]; !slices.Contains(owners[w], i) {
+					owners[w] = append(owners[w], i)
+				}
+			}
+		}
+	}
+	var out []string
+	if len(owners) == 0 {
+		return out
+	}
+	for _, view := range readings(text) {
+		for at := 0; at+minPart <= len(view); at++ {
+			for _, i := range owners[view[at:at+minPart]] {
+				if !slices.Contains(out, c.names[i]) {
+					out = append(out, c.names[i])
+				}
+			}
 		}
 	}
 	return out
