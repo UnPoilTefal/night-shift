@@ -102,8 +102,8 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 # images $(IMAGE_VERSION) construites par make images, contre une fausse
 # forge lancée sur l'hôte. Docker Engine 28 ou plus.
 .PHONY: test-compose
-test-compose: images ## Run the Compose example end-to-end (eleven scenarios). Expects Docker Engine 28+.
-	NIGHT_SHIFT_E2E_VERSION=$(IMAGE_VERSION) go test -tags=compose ./test/compose/ -v -count=1 -timeout 20m
+test-compose: images ## Run the Compose example end-to-end (eleven scenarios) and the investigation one. Expects Docker Engine 28+.
+	NIGHT_SHIFT_E2E_VERSION=$(IMAGE_VERSION) go test -tags=compose ./test/compose/ -v -count=1 -timeout 30m
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
@@ -167,7 +167,7 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG}
 	"$(KUSTOMIZE)" build config/default > dist/install.yaml
 
-##@ Images (generic base and Go layer)
+##@ Images (generic base, Go layer and investigation)
 
 # IMAGE_VERSION est injectée dans le binaire et sert de tag ; la CI la tire du
 # tag de release.
@@ -179,12 +179,12 @@ PLATFORM_UNDER_TEST ?=
 TRIVY_IMAGE ?= aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa
 
 .PHONY: images
-images: ## Build the base and Go images for the local platform.
+images: ## Build the base, Go and investigation images for the local platform.
 	VERSION=$(IMAGE_VERSION) REGISTRY=$(IMAGE_REGISTRY) $(CONTAINER_TOOL) buildx bake --load
 
 .PHONY: test-images
 test-images: ## Smoke-test the images (tools, version, non-root user, skills).
-	CONTAINER_TOOL=$(CONTAINER_TOOL) PLATFORM=$(PLATFORM_UNDER_TEST) hack/test-images.sh $(IMAGE_REGISTRY)/night-shift:$(IMAGE_VERSION) $(IMAGE_REGISTRY)/night-shift-go:$(IMAGE_VERSION) $(IMAGE_VERSION)
+	CONTAINER_TOOL=$(CONTAINER_TOOL) PLATFORM=$(PLATFORM_UNDER_TEST) hack/test-images.sh $(IMAGE_REGISTRY)/night-shift:$(IMAGE_VERSION) $(IMAGE_REGISTRY)/night-shift-go:$(IMAGE_VERSION) $(IMAGE_REGISTRY)/night-shift-investigate:$(IMAGE_VERSION) $(IMAGE_VERSION)
 
 .PHONY: push-images
 push-images: ## Build and push the multi-arch images, tagged $(IMAGE_VERSION) only.
@@ -192,7 +192,7 @@ push-images: ## Build and push the multi-arch images, tagged $(IMAGE_VERSION) on
 
 .PHONY: scan-images
 scan-images: ## Scan the images for secrets; fails on any finding.
-	for img in night-shift night-shift-go; do \
+	for img in night-shift night-shift-go night-shift-investigate; do \
 		$(CONTAINER_TOOL) run --rm -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY_IMAGE) \
 			image --scanners secret --exit-code 1 --no-progress $(IMAGE_REGISTRY)/$$img:$(IMAGE_VERSION) || exit 1; \
 	done

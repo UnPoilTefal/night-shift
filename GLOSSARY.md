@@ -126,6 +126,11 @@ Le travail d'un agent sans droit d'écriture sur une panne signalée par des ale
 _FR_: enquête
 _Avoid_: diagnostic (son contenu, pas son exécution), passe
 
+**Investigation request**:
+Ce qui demande une enquête : les clés d'alerte, la date, la révision de la configuration et le texte de l'alerte. Écrite par le côté de confiance, que l'agent ne peut que lire ; elle seule donne l'identité de l'enquête.
+_FR_: demande d'enquête
+_Avoid_: alerte (elle en est l'origine)
+
 **Investigation report**:
 Ce qu'une enquête rend, en Markdown : la cause, la preuve, ce qui n'est pas prouvé, l'accès manquant. Toujours traité comme non fiable.
 _FR_: rapport d'enquête

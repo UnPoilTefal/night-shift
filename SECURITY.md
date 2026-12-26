@@ -5,7 +5,8 @@ night-shift runs AI agents on potentially hostile content. The whole point of th
 - an agent that obtains a forge token, pushes, merges or modifies a forbidden zone;
 - network egress outside the proxy allow-list;
 - content from an untrusted author reaching the agent's brief;
-- an execution profile that loosens a guardrail enforced by the operator.
+- an execution profile that loosens a guardrail enforced by the operator;
+- an investigation agent that chooses which ticket receives its report, or leaves a file or a process to the next investigation.
 
 ## Reporting a vulnerability
 

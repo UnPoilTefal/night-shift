@@ -1,0 +1,183 @@
+# Exemple Docker Compose d'une enquête lancée à la main (ADR 0016) :
+#
+#   agent    attend une demande, mène une enquête en lecture seule, écrit son
+#            résultat et sort ; Docker le redémarre neuf. Aucun jeton de
+#            forge, sortie par le seul proxy
+#   publish  étape de confiance, sans modèle, lancée à la main :
+#            docker compose run --rm publish
+#            À blanc par défaut, sans réseau ni jeton de forge
+#   proxy    Squid : l'API du modèle, l'API du cluster, et le seul GET du
+#            chemin de requête des métriques et des logs
+#
+# L'image d'enquête n'est dans aucune version publiée : la construire depuis
+# les sources (make images). Guide : docs/investigate.md.
+#
+# Configuration (fichier .env à côté de celui-ci) :
+#   NIGHT_SHIFT_VERSION       étiquette des images (défaut dev)
+#   NIGHT_SHIFT_SECRETS_DIR   dossier des secrets (défaut ./secrets)
+#   NIGHT_SHIFT_INCIDENT_REPO dépôt des tickets (défaut example/incidents)
+#   NIGHT_SHIFT_MODEL         modèle demandé à Claude Code (défaut sonnet)
+#   NIGHT_SHIFT_KUBE_SERVER   API du cluster, la même adresse que dans
+#                             egress.conf, par exemple https://192.0.2.10:6443 ;
+#                             vide : pas de source cluster
+#   NIGHT_SHIFT_METRICS_URL   défaut http://proxy:9090 ; vide : pas de métriques
+#   NIGHT_SHIFT_LOGS_URL      défaut http://proxy:9428 ; vide : pas de logs
+#   NIGHT_SHIFT_METRICS_USER, NIGHT_SHIFT_LOGS_USER
+#                             comptes de lecture ; leurs mots de passe sont
+#                             dans secrets/
+#
+# Un test du dépôt (compose_test.go) refuse toute modification qui affaiblit
+# une garantie.
+
+name: night-shift-investigate
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  agent:
+    image: ghcr.io/unpoiltefal/night-shift-investigate:${NIGHT_SHIFT_VERSION:-dev}
+    command: ["night-shift", "investigate", "agent", "--wait",
+              "--request", "/request/request.json", "--result", "/out",
+              "--instructions", "/etc/investigation/instructions.md",
+              "--timeout", "5m", "--max-turns", "25",
+              "--model", "${NIGHT_SHIFT_MODEL:-sonnet}",
+              # Pour une clé d'API : --auth api-key et ANTHROPIC_API_KEY_FILE.
+              "--auth", "subscription"]
+    # Il sort après chaque enquête : Docker le redémarre neuf.
+    restart: unless-stopped
+    user: "65532:65532"
+    # L'agent est le PID 1 : avant d'écrire son résultat, il tue tous les
+    # autres processus du conteneur.
+    init: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    memswap_limit: 2g
+    shm_size: 16m
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN_FILE: /run/secrets/model_token
+      HOME: /home/nightshift
+      CLAUDE_CONFIG_DIR: /agent-config
+      TMPDIR: /tmp
+      HTTPS_PROXY: http://proxy:3128
+      HTTP_PROXY: http://proxy:3128
+      https_proxy: http://proxy:3128
+      http_proxy: http://proxy:3128
+      # Les métriques et les logs sont demandés au proxy lui-même.
+      NO_PROXY: proxy
+      no_proxy: proxy
+      NIGHT_SHIFT_METRICS_URL: ${NIGHT_SHIFT_METRICS_URL-http://proxy:9090}
+      NIGHT_SHIFT_METRICS_USER: ${NIGHT_SHIFT_METRICS_USER:-}
+      NIGHT_SHIFT_METRICS_PASSWORD_FILE: /run/secrets/metrics_password
+      NIGHT_SHIFT_LOGS_URL: ${NIGHT_SHIFT_LOGS_URL-http://proxy:9428}
+      NIGHT_SHIFT_LOGS_USER: ${NIGHT_SHIFT_LOGS_USER:-}
+      NIGHT_SHIFT_LOGS_PASSWORD_FILE: /run/secrets/logs_password
+      NIGHT_SHIFT_KUBE_SERVER: ${NIGHT_SHIFT_KUBE_SERVER:-}
+      NIGHT_SHIFT_KUBE_TOKEN_FILE: /run/secrets/kube_token
+      NIGHT_SHIFT_KUBE_CA_FILE: /run/secrets/kube_ca
+    secrets: [model_token, kube_token, kube_ca, metrics_password, logs_password]
+    networks: [agent-net]
+    depends_on: [proxy]
+    volumes:
+      # La demande et la consigne : en lecture seule, l'agent ne choisit ni
+      # l'identité de l'enquête ni ce qu'on lui demande.
+      - ./request:/request:ro
+      - ./instructions.md:/etc/investigation/instructions.md:ro
+      # Le résultat, seul endroit persistant que l'agent écrit ; il est vidé
+      # avant chaque enquête.
+      - result:/out
+    tmpfs:
+      - /tmp:uid=65532,gid=65532,mode=0700,size=256m
+      - /home/nightshift:uid=65532,gid=65532,mode=0700,size=256m
+      - /agent-config:uid=65532,gid=65532,mode=0700,size=64m
+    logging: *logging
+
+  publish:
+    image: ghcr.io/unpoiltefal/night-shift:${NIGHT_SHIFT_VERSION:-dev}
+    profiles: [publish]
+    command: ["night-shift", "investigate", "publish",
+              "--repo", "${NIGHT_SHIFT_INCIDENT_REPO:-example/incidents}",
+              "--metadata", "/request/request.json", "--result", "/out/result.json",
+              "--journal", "/publication/journal",
+              "--dry-run", "/publication/planned",
+              # Un fichier par identifiant que l'agent voit. Pour une source
+              # sans mot de passe, retirer sa ligne : un fichier vide retient
+              # le rapport, faute de pouvoir le contrôler.
+              "--credential", "modele=/run/secrets/model_token",
+              "--credential", "cluster=/run/secrets/kube_token",
+              "--credential", "metriques=/run/secrets/metrics_password",
+              "--credential", "logs=/run/secrets/logs_password"]
+    # À blanc et sans jeton, rien n'est lu ni écrit sur une forge. Pour publier
+    # pour de vrai : docs/investigate.md.
+    network_mode: none
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      HOME: /tmp
+    secrets: [model_token, kube_token, metrics_password, logs_password]
+    volumes:
+      - ./request:/request:ro
+      - result:/out:ro
+      - publication:/publication
+    tmpfs:
+      - /tmp:uid=65532,gid=65532,mode=0700
+    logging: *logging
+
+  proxy:
+    # ubuntu/squid:6.6-24.04_beta, épinglée par le digest de sa liste de
+    # manifestes (amd64, arm64…).
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    networks: [agent-net, egress-net]
+    # API du cluster désignée par un nom (egress.conf) : l'épingler à sa seule
+    # adresse.
+    # extra_hosts: ["api.cluster.example:192.0.2.10"]
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+      - ./egress.conf:/etc/squid/egress.conf:ro
+      - ./allowlist:/etc/squid/allowlist:ro
+    tmpfs:
+      - /var/log/squid:uid=13,gid=0,mode=2750
+      - /var/spool/squid:uid=13,gid=13,mode=0750
+      - /run
+    logging: *logging
+
+networks:
+  agent-net:
+    internal: true
+    driver_opts:
+      # Aucune adresse du réseau sur l'hôte : aucun service de l'hôte n'est
+      # joignable depuis l'agent (Engine 28 ou plus).
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  egress-net: {}
+
+volumes:
+  result: {}
+  publication: {}
+
+# Hors Swarm, les secrets sont des fichiers de l'hôte montés tels quels : ils
+# doivent être lisibles par l'UID 65532. Un fichier par identifiant, à valeur
+# unique ; un fichier vide pour une source non configurée.
+secrets:
+  model_token:
+    file: ${NIGHT_SHIFT_SECRETS_DIR:-./secrets}/model_token
+  kube_token:
+    file: ${NIGHT_SHIFT_SECRETS_DIR:-./secrets}/kube_token
+  kube_ca:
+    file: ${NIGHT_SHIFT_SECRETS_DIR:-./secrets}/kube_ca
+  metrics_password:
+    file: ${NIGHT_SHIFT_SECRETS_DIR:-./secrets}/metrics_password
+  logs_password:
+    file: ${NIGHT_SHIFT_SECRETS_DIR:-./secrets}/logs_password

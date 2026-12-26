@@ -64,22 +64,7 @@ var (
 // erreur ne cite le contenu lu.
 func Load(metadataPath, reportPath string) (Input, error) {
 	var in Input
-	raw, cut, err := readBounded(metadataPath, MaxMetadata)
-	if err != nil {
-		return in, fmt.Errorf("métadonnées illisibles : %w", err)
-	}
-	if cut {
-		return in, fmt.Errorf("métadonnées trop longues (plus de %d octets)", MaxMetadata)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&in.Metadata) != nil {
-		return in, errors.New("métadonnées invalides : un objet JSON aux champs alertKeys, investigatedAt (RFC 3339), agentConfig, failure, alert est attendu")
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return in, errors.New("métadonnées invalides : du texte suit l'objet JSON")
-	}
-	if err := in.validate(); err != nil {
+	if err := loadMetadata(metadataPath, &in); err != nil {
 		return in, err
 	}
 	if reportPath != "" {
@@ -100,6 +85,26 @@ func Load(metadataPath, reportPath string) (Input, error) {
 		in.Failure = "l'agent a rendu un rapport vide"
 	}
 	return in, nil
+}
+
+// loadMetadata lit et valide les métadonnées d'une enquête dans in.
+func loadMetadata(path string, in *Input) error {
+	raw, cut, err := readBounded(path, MaxMetadata)
+	if err != nil {
+		return fmt.Errorf("métadonnées illisibles : %w", err)
+	}
+	if cut {
+		return fmt.Errorf("métadonnées trop longues (plus de %d octets)", MaxMetadata)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in.Metadata) != nil {
+		return errors.New("métadonnées invalides : un objet JSON aux champs alertKeys, investigatedAt (RFC 3339), agentConfig, failure, alert est attendu")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("métadonnées invalides : du texte suit l'objet JSON")
+	}
+	return in.validate()
 }
 
 func (in *Input) validate() error {

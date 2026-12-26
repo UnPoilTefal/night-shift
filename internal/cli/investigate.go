@@ -1,28 +1,47 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/UnPoilTefal/night-shift/internal/forge"
 	"github.com/UnPoilTefal/night-shift/internal/investigation"
+	"github.com/UnPoilTefal/night-shift/internal/sources"
 )
 
-const investigateUsage = `usage : night-shift investigate publish [options]
+const investigateUsage = `usage : night-shift investigate <commande> [options]
 
+  agent     mène une enquête avec claude -p, écrit son résultat et s'arrête (aucun jeton de forge)
   publish   publie le rapport d'une enquête : un ticket, ou un commentaire si la panne en a déjà un d'ouvert
+  metrics   lit les métriques (PromQL), pour l'agent
+  logs      lit les logs (LogsQL), pour l'agent
 `
 
+// defaultResultWait borne l'attente d'un résultat : plus long que le plafond
+// par défaut d'une enquête et que la vérification de ses accès.
+const defaultResultWait = 10 * time.Minute
+
 func runInvestigate(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "publish" {
-		_, _ = fmt.Fprint(stderr, investigateUsage)
-		return 2
+	command := ""
+	if len(args) > 0 {
+		command, args = args[0], args[1:]
 	}
-	return runInvestigatePublish(args[1:], stdout, stderr)
+	switch command {
+	case "agent":
+		return runInvestigateAgent(args, stdout, stderr)
+	case "publish":
+		return runInvestigatePublish(args, stdout, stderr)
+	case "metrics", "logs":
+		return runInvestigateQuery(sources.Kind(command), args, stdout, stderr)
+	}
+	_, _ = fmt.Fprint(stderr, investigateUsage)
+	return 2
 }
 
 // runInvestigatePublish est l'étape de confiance, sans modèle, d'une enquête
@@ -38,6 +57,8 @@ func runInvestigatePublish(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&p.Label, "label", investigation.DefaultLabel, "label des tickets ouverts par l'enquête")
 	metadata := fs.String("metadata", "", "fichier JSON de l'enquête : alertKeys, investigatedAt, agentConfig, failure, alert")
 	report := fs.String("report", "", "rapport Markdown de l'agent ; facultatif si failure dit l'échec")
+	result := fs.String("result", "", "résultat écrit par « investigate agent », à la place de --report ; --metadata est alors la demande, seule source des clés, de la date et de la révision")
+	wait := fs.Duration("wait", defaultResultWait, "avec --result : attente maximale du résultat ; passé ce délai, un échec est publié")
 	tokenFile := fs.String("token-file", "", "fichier du jeton de cette publication, limité aux tickets de --repo ; facultatif avec --dry-run, qui alors ne lit rien sur la forge")
 	fs.Var(&credentials, "credential", "identifiant de l'enquête à ne jamais publier, NOM=fichier (répétable)")
 	fs.Var(&authors, "trusted-author", "compte du jeton, quand la forge ne le dit pas associé au dépôt (répétable)")
@@ -58,6 +79,10 @@ func runInvestigatePublish(args []string, stdout, stderr io.Writer) int {
 		return usageError("--repo, --metadata et --journal sont requis")
 	case *tokenFile == "" && p.DryRun == "":
 		return usageError("--token-file est requis hors du mode à blanc")
+	case *report != "" && *result != "":
+		return usageError("--report et --result sont exclusifs")
+	case *wait < 0:
+		return usageError("--wait est positif ou nul")
 	}
 	if err := investigation.CheckLabel(p.Label); err != nil {
 		return usageError("%v", err)
@@ -94,7 +119,14 @@ func runInvestigatePublish(args []string, stdout, stderr io.Writer) int {
 		p.Credentials = append(p.Credentials, investigation.Credential{Name: "jeton-de-publication", Path: *tokenFile})
 	}
 
-	in, err := investigation.Load(*metadata, *report)
+	ctx, stop := stageContext()
+	defer stop()
+	var in investigation.Input
+	if *result == "" {
+		in, err = investigation.Load(*metadata, *report)
+	} else {
+		in, err = investigation.LoadRequest(*metadata)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s : %v\n", cmd, err)
 		return 1
@@ -102,8 +134,14 @@ func runInvestigatePublish(args []string, stdout, stderr io.Writer) int {
 	if len(credentials) == 0 {
 		_, _ = fmt.Fprintf(stderr, "%s : aucun --credential : le rapport n'est contrôlé contre aucun identifiant de l'enquête\n", cmd)
 	}
-	ctx, stop := stageContext()
-	defer stop()
+	if *result != "" {
+		res, ok := awaitResult(ctx, *result, in.ID(), *wait)
+		if !ok {
+			_, _ = fmt.Fprintf(stderr, "%s : interrompu avant le résultat, rien n'est publié\n", cmd)
+			return 1
+		}
+		in = in.WithResult(res)
+	}
 	out, err := p.Publish(ctx, in)
 	for _, h := range out.Held {
 		_, _ = fmt.Fprintf(stdout, "rapport retenu : %s\n", h)
@@ -128,6 +166,33 @@ func runInvestigatePublish(args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(stdout, describe(p, out))
 	return 0
+}
+
+// awaitResult attend le résultat définitif de la demande id, au plus wait.
+// Passé ce délai, l'absence de résultat en tient lieu : un échec à publier,
+// jamais une attente sans fin. ok vaut false si l'étape est arrêtée.
+func awaitResult(ctx context.Context, path, id string, wait time.Duration) (investigation.Result, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		r, err := investigation.ReadResult(path, id)
+		if err == nil && r.State == investigation.Done {
+			return r, true
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			why := "l'enquête n'a pas rendu son résultat (agent arrêté, ou encore en cours)"
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				why = "l'agent n'a rendu aucun résultat"
+			case err != nil:
+				why = "résultat de l'agent refusé : " + err.Error()
+			}
+			return investigation.Result{Failure: why}, true
+		}
+		if !pause(ctx, min(relayPoll, left)) {
+			return investigation.Result{}, false
+		}
+	}
 }
 
 // describe rend compte d'une publication en une ligne.

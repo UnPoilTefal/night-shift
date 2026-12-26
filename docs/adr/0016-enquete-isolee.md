@@ -1,0 +1,33 @@
+# Une enquête par vie de conteneur, et une identité que l'agent ne peut pas choisir
+
+Complète l'ADR 0015, qui laissait ouverte la façon de mener l'enquête. L'étape agent (`night-shift investigate agent`) lance Claude Code en lecture seule sur une demande d'enquête, écrit un résultat et s'arrête. La publication reste l'étape de confiance.
+
+## Décisions
+
+- **Deux fichiers, deux auteurs.** La **demande** (clés d'alerte, date, révision de la configuration, texte de l'alerte), au format des métadonnées de la publication, est écrite par le côté de confiance et montée en lecture seule chez l'agent, qui refuse de démarrer s'il peut l'écrire. Le **résultat** (état, raison d'échec, rapport) est écrit dans un volume à part. La publication prend l'identité de l'enquête dans la demande seulement ; le résultat n'est accepté que pour cette demande, lu sans suivre de lien symbolique et borné en taille.
+- **Une attente bornée.** Un résultat absent, illisible ou d'une autre demande, passé `--wait`, est publié comme un échec.
+- **Un marqueur avant le modèle.** L'agent écrit « en cours » avant tout appel. La vie suivante d'un conteneur qui trouve ce marqueur clôt la demande comme interrompue, sans rappeler le modèle : une panne en boucle ne vide pas le quota.
+- **Une enquête par vie du conteneur.** L'agent sort après son résultat et son superviseur le redémarre : racine en lecture seule, `tmpfs`, et un volume de résultat vidé avant chaque enquête, droits et attributs étendus compris. Il est le PID 1 et tue tout autre processus avant d'écrire le résultat. En attente (`--wait`), il vit au moins 11 secondes : en dessous de 10, Docker double le délai de redémarrage, jusqu'à une minute.
+- **Les accès sont essayés par le code** avant le modèle. Une source muette est nommée par le code dans le résultat ; aucune source : échec, sans appel au modèle.
+- **La frontière du cluster est le RBAC du compte fourni** (ADR 0003), la sortie est tenue par le proxy (ADR 0002) : l'API du cluster à son adresse exacte, avec son nom, et le seul `GET` du chemin de requête des métriques et des logs, que le proxy relaie lui-même.
+- **Le harnais reste derrière un contrat** (ADR 0012) : l'enquête ne demande qu'un rapport et le déroulé de la conversation à un « enquêteur », dont Claude Code est le premier adaptateur.
+- **La consigne est un fichier fourni par l'utilisateur.** La forme du rapport lui appartient ; le binaire ne l'impose pas. Sa révision est déclarée dans la demande, non vérifiée.
+
+## Considered Options
+
+- **Lancer un conteneur neuf par enquête**, par le `docker.sock`. Écarté : ce socket vaut la racine de l'hôte, et il faudrait le confier à une étape que les alertes pilotent.
+- **Un agent permanent qui nettoie entre deux enquêtes.** Écarté : il faudrait énumérer ce qu'un agent hostile a pu laisser, processus compris. La sortie du conteneur le fait sans liste.
+- **Faire porter les clés par le résultat**, ou écrire la demande dans le volume de l'agent. Écarté : un log piégé choisirait le ticket commenté. Un même utilisateur peut remplacer un fichier, ou le répertoire qui le porte.
+- **Signer la demande.** Écarté : la publication la lit directement, une signature n'ajouterait qu'une clé à garder.
+- **Rejouer une enquête interrompue.** Écarté : une enquête qui tue son conteneur serait relancée sans fin, aux frais du quota.
+- **Reprendre HolmesGPT** (issue 141, première version). Écarté au profit du moteur des passes, avec son abonnement et sa doublure de test.
+- **Laisser le délai de redémarrage à Docker.** Écarté : mesuré de 0,1 s à 51 s pour des enquêtes brèves à la suite.
+- **Un proxy HTTP qui filtre les tunnels vers les métriques.** Écarté : dans un tunnel, ni méthode ni chemin ne sont visibles.
+
+## Consequences
+
+- Pendant l'enquête, l'agent peut écrire son propre résultat : une publication qui le lirait avant la fin pourrait lire un faux, et un agent hostile peut saboter son enquête. Il ne peut pas en changer l'identité.
+- Le modèle lit les identifiants qu'on lui donne ; la publication retient un rapport qui en porte un, dans les limites de l'ADR 0015.
+- Le volume de résultat n'est pas borné en taille sur disque.
+- Qui écrit les demandes (le futur déclencheur) les écrit d'un seul geste, et une à la fois : le volume ne porte qu'un résultat.
+- Les passes ne changent pas.

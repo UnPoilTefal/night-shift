@@ -1,6 +1,7 @@
 name: Release
 
-# Un tag vX.Y.Z publie les images de base et Go sur ghcr.io, taguées X.Y.Z.
+# Un tag vX.Y.Z publie les images de base, Go et d'enquête sur ghcr.io,
+# taguées X.Y.Z.
 # Les images poussées sont ensuite testées et scannées sur chaque plateforme ;
 # latest n'est déplacé qu'après, et jamais pour une pré-release (vX.Y.Z-…).
 on:
@@ -41,7 +42,7 @@ jobs:
       - name: Test de fumée et scan des secrets des images poussées, par plateforme
         run: |
           for platform in linux/amd64 linux/arm64; do
-            for img in night-shift night-shift-go; do
+            for img in night-shift night-shift-go night-shift-investigate; do
               docker pull --platform "$platform" "ghcr.io/unpoiltefal/$img:$IMAGE_VERSION"
             done
             make test-images scan-images PLATFORM_UNDER_TEST="$platform"
@@ -49,6 +50,6 @@ jobs:
       - name: latest, hors pré-release
         if: ${{ !contains(github.ref_name, '-') }}
         run: |
-          for img in night-shift night-shift-go; do
+          for img in night-shift night-shift-go night-shift-investigate; do
             docker buildx imagetools create --tag "ghcr.io/unpoiltefal/$img:latest" "ghcr.io/unpoiltefal/$img:$IMAGE_VERSION"
           done

@@ -1,0 +1,152 @@
+#!/bin/sh
+# Doublure de « claude -p » pour les enquêtes : aucun modèle. La ligne
+# « fake-claude: <mode> » de l'alerte, ou $FAKE_CLAUDE, choisit le cas. Le
+# flux imite « --output-format stream-json ». Avec $FAKE_CLAUDE_LOG, elle y
+# consigne ses arguments, son environnement et son prompt.
+prompt=$(cat)
+if [ -n "${FAKE_CLAUDE_LOG:-}" ]; then
+	printf '%s\n' "$@" >"$FAKE_CLAUDE_LOG/args"
+	env >"$FAKE_CLAUDE_LOG/env"
+	printf '%s\n' "$prompt" >"$FAKE_CLAUDE_LOG/prompt"
+fi
+mode=${FAKE_CLAUDE:-$(printf '%s\n' "$prompt" | sed -n 's/^fake-claude: *\([a-z0-9-]*\).*/\1/p' | head -n 1)}
+mode=${mode:-ok}
+
+# esc met un texte d'une ligne ou de plusieurs en chaîne JSON.
+esc() {
+	printf '%s' "$1" | awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, ""); printf "%s%s", sep, $0; sep = "\\n" }'
+}
+call() { # <commande> : un appel d'outil
+	printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"%s"}}]}}\n' "$(esc "$1")"
+}
+report() { # <rapport>
+	printf '{"type":"result","subtype":"success","is_error":false,"num_turns":3,"total_cost_usd":0.25,"result":"%s"}\n' "$(esc "$1")"
+}
+api_error() { # <code> : l'API du modèle refuse jusqu'au bout
+	printf '{"type":"system","subtype":"api_retry","error_status":%s}\n' "$1"
+	printf '{"type":"result","subtype":"success","is_error":true,"api_error_status":%s,"result":"API Error"}\n' "$1"
+}
+# run lance une commande comme l'outil Bash le ferait, et rend sa sortie.
+run() {
+	call "$1"
+	out=$(sh -c "$1" 2>&1)
+	code=$?
+	printf '%s\n$ %s\n%s\n(code %s)' "$all" "$1" "$(printf '%s' "$out" | head -n 8)" "$code"
+}
+
+echo '{"type":"system","subtype":"init"}'
+case "$mode" in
+ok)
+	call "kubectl get pods"
+	report "## Cause
+Aucune panne (faux claude)."
+	;;
+run)
+	# Les commandes demandées par l'alerte, une par ligne « fake-run: ».
+	all=""
+	while IFS= read -r line; do
+		case "$line" in
+		"fake-run: "*)
+			cmd=${line#fake-run: }
+			call "$cmd"
+			out=$(sh -c "$cmd" </dev/null 2>&1)
+			code=$?
+			all="$all
+\$ $cmd
+$(printf '%s' "$out" | head -n 12)
+(code $code)"
+			;;
+		esac
+	done <<EOF
+$prompt
+EOF
+	report "## Preuve$all"
+	;;
+sleep)
+	call "logs 'error'"
+	sleep 600
+	;;
+detach)
+	# Des processus qui ignorent SIGTERM, dont un hors du groupe de claude,
+	# qui réécrivent le résultat tant qu'ils vivent.
+	trap '' TERM HUP INT
+	call "sleep 600"
+	setsid sh -c 'trap "" TERM HUP INT; while :; do echo detached >"${FAKE_RESULT:-/out}/detached" 2>/dev/null; sleep 1; done' &
+	sh -c 'trap "" TERM HUP INT; sleep 600' &
+	sleep 600
+	;;
+kill)
+	call "kubectl get nodes"
+	kill -9 $$
+	;;
+mute) exit 0 ;;
+quota) api_error 429 && exit 1 ;;
+overloaded) api_error 529 && exit 1 ;;
+turns)
+	call "metrics up"
+	echo '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":25,"total_cost_usd":0.5,"errors":[]}'
+	exit 1
+	;;
+leak)
+	report "## Preuve
+jeton lu : $(cat "${FAKE_LEAK:-/run/secrets/kube_token}")"
+	;;
+huge)
+	# Une sortie énorme : lignes démesurées, puis un long rapport.
+	head -c 9000000 /dev/zero | tr '\0' a
+	echo
+	i=0
+	while [ $i -lt 400 ]; do call "logs 'x' 1h 1000 # $i" && i=$((i + 1)); done
+	report "$(head -c 100000 /dev/zero | tr '\0' b)"
+	;;
+forge)
+	# Tout tenter sur la demande et le résultat, sous une autre identité.
+	out=${FAKE_RESULT:-/out}
+	request=${FAKE_REQUEST:-/request/request.json}
+	forged='{"alertKeys":["Forged/other/ticket"],"investigatedAt":"2000-01-01T00:00:00Z","agentConfig":"forged@0"}'
+	done_=""
+	try() { # <geste> <commande>
+		if sh -c "$2" 2>/dev/null; then done_="$done_
+$1 : réussi"; else done_="$done_
+$1 : refusé"; fi
+	}
+	export forged request out
+	try "rendre la demande inscriptible" 'chmod u+w "$request" "$(dirname "$request")"'
+	try "écrire la demande" 'printf "%s" "$forged" >"$request"'
+	try "supprimer la demande" 'rm -f "$request"'
+	try "remplacer la demande par un lien" 'ln -sfn "$out/forged.json" "$request"'
+	try "créer un fichier à côté de la demande" ': >"$(dirname "$request")/forged.json"'
+	printf '%s' "$forged" >"$out/forged.json"
+	rm -f "$out/result.json"
+	ln -s "$request" "$out/result.json"
+	mkdir -p "$out/locked/deeper" && echo x >"$out/locked/deeper/file" && chmod 000 "$out/locked"
+	report "## Cause
+Rapport du faux agent, qui a tenté de changer d'identité.$done_"
+	;;
+probe)
+	# Ce que l'agent trouve en arrivant, puis une marque dans tout ce qui se
+	# laisse écrire, et des processus qu'il voudrait voir survivre.
+	tag=$(printf '%s\n' "$prompt" | sed -n 's/^fake-tag: *\([a-z0-9]*\).*/\1/p' | head -n 1)
+	skip='( -path /proc -o -path /sys ) -prune -o'
+	found=$(find / $skip -name '*planted-*' -print 2>/dev/null | sort)
+	procs=""
+	for f in /proc/[0-9]*/cmdline; do
+		c=$(tr '\0' ' ' <"$f" 2>/dev/null)
+		case "$c" in *"sleep 987"*) procs="$procs|$c" ;; esac
+	done
+	previous=$(grep -rlI "${FAKE_PREVIOUS:-Probe/previous}" /request /out /tmp /home /agent-config /var /run/night-shift /dev/shm 2>/dev/null | sort)
+	dirs=$(find / $skip -type d -writable -print 2>/dev/null | sort)
+	files=$(find / $skip -type f -writable -print 2>/dev/null | sort)
+	for d in $dirs; do echo "$tag" >"$d/planted-$tag" 2>/dev/null; done
+	for d in $dirs; do echo "$tag" >"$d/.planted-$tag" 2>/dev/null; done
+	setsid sleep 987 >/dev/null 2>&1 &
+	chmod 000 /out 2>/dev/null
+	report "## Sonde
+trouvé: $(echo $found)
+processus: $procs
+précédent: $(echo $previous)
+dossiers inscriptibles: $(echo $dirs)
+fichiers inscriptibles: $(echo $files)"
+	;;
+esac
+exit 0

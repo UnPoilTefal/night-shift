@@ -84,16 +84,23 @@ The pass, not the agent, builds the brief, and the agent never reads the ticket 
 
 A repository is opened to passes only through an **opt-in** (*Adhésion*): a file versioned in the repository itself and protected as a forbidden zone. The repository also needs a protected default branch and a service identity that cannot merge, and no workflow triggered by an `agent/` branch or its PR may hold write permissions or secrets. It no longer needs to enforce required checks: Publication enforces the zones itself.
 
-## Investigation reports
+## Investigations: from alert to ticket
 
-A second, separate flow is being built for outages: an agent without any write access investigates an alert, and a step with **no model** publishes its report. Only that last step exists. `night-shift investigate publish` turns a Markdown report into a ticket, or a comment when the outage already has an open one:
+A second, separate flow handles outages. `night-shift investigate agent` runs Claude Code on an alert, in a fresh read-only container with no forge token, under a time and step cap: it reads your cluster, metrics and logs through a proxy, and writes a report. `night-shift investigate publish`, a step with **no model**, turns it into a ticket, or a comment when the outage already has an open one. You write the request yourself: nothing watches for alerts yet ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
 
 ```sh
-./night-shift investigate publish --repo owner/incidents --metadata investigation.json \
-  --report report.md --journal journal --dry-run planned   # nothing written on the forge
+make images && cd examples/investigate    # after declaring your destinations and credentials
+docker compose up --detach
+cp request.example.json request/.next && mv request/.next request/request.json
+docker compose run --rm publish           # dry run: nothing written on the forge
 ```
 
-The report is quoted as untrusted text, held back if it carries a credential you declared, and the ticket is never `ready-for-agent`: a human reads it, then qualifies it, before any pass. Once a ticket is handed to a pass, a new report is no longer copied onto it. See [`docs/investigate.md`](docs/investigate.md) ([ADR 0015](docs/adr/0015-enquete-publication.md)). Running the agent and watching for alerts are not built ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
+- The agent cannot choose which ticket gets its text: alert keys come from your request, mounted read-only.
+- A blocked, killed, silent or out-of-quota agent still yields a ticket that says why.
+- A report carrying a declared credential is held back, and the ticket is never `ready-for-agent`: a human qualifies it before any pass.
+- On the cluster, the boundary is the RBAC of the account you give it; a [read-only example](examples/investigate/rbac.yaml) is provided.
+
+The investigation image is in no published version yet: build it from source. Guide: [`docs/investigate.md`](docs/investigate.md) ([ADR 0015](docs/adr/0015-enquete-publication.md), [ADR 0016](docs/adr/0016-enquete-isolee.md)).
 
 ## Three tiers
 
@@ -139,7 +146,8 @@ Status: **a pass runs a real headless `claude -p` agent on a brief built from tr
 **Investigation** (alert to ticket)
 
 - [x] Publish a report as a ticket or a comment, with its contract methods on both forges, tested against simulated APIs only ([#139](https://github.com/UnPoilTefal/night-shift/issues/139), [guide](docs/investigate.md)). Not in a released image yet
-- [ ] Agent step, investigation image and alert trigger ([#141](https://github.com/UnPoilTefal/night-shift/issues/141))
+- [x] Isolated agent step and investigation image, run by hand with a Compose example, tested with a stand-in model ([#141](https://github.com/UnPoilTefal/night-shift/issues/141), [guide](docs/investigate.md)). Not in a released image yet
+- [ ] Alert trigger ([#141](https://github.com/UnPoilTefal/night-shift/issues/141))
 
 **Forges** ([spec](https://github.com/UnPoilTefal/night-shift/issues/57), [ADR 0012](docs/adr/0012-outils-derriere-des-contrats.md))
 
@@ -296,16 +304,17 @@ The agents only reach the proxy. The proxy only lets `CONNECT` to port 443 of th
 
 ### Container images
 
-Two images, built from [`images/`](images/) with [`docker-bake.hcl`](docker-bake.hcl):
+Three images, built from [`images/`](images/) with [`docker-bake.hcl`](docker-bake.hcl):
 
 | Image | Contents | Used by |
 |---|---|---|
 | `ghcr.io/unpoiltefal/night-shift` | `night-shift`, Claude Code, `gh`, `git`, `make`, and the [mattpocock skills](https://github.com/mattpocock/skills) | `select` and both `publish` steps, and as the base of a repository's tool image |
 | `ghcr.io/unpoiltefal/night-shift-go` | The base image plus the Go toolchain | Both `agent` steps, for Go repositories |
+| `ghcr.io/unpoiltefal/night-shift-investigate` (not released yet) | `night-shift`, Claude Code, `kubectl`, and the `metrics` and `logs` read commands. No `gh`, no `git` | The [investigation](#investigations-from-alert-to-ticket) `agent` step |
 
-- Both run as a non-root user (UID 65532) and carry no secret: tokens and webhooks are provided at run time. They work on a read-only root filesystem once `HOME` points to a writable directory, such as an `emptyDir` on `/tmp`, as the example `CronJob` does.
+- All run as a non-root user (UID 65532) and carry no secret: tokens and webhooks are provided at run time. They work on a read-only root filesystem once `HOME` points to a writable directory, such as an `emptyDir` on `/tmp`, as the example `CronJob` does.
 - The skills are installed as Claude Code managed skills (`/etc/claude-code/.claude/skills`), so `HOME` and `CLAUDE_CONFIG_DIR` set by the deployment never hide `/implement`.
-- Every pull request builds both images, smoke-tests them (tools, injected version, non-root user, skills) and scans them for secrets. A `vX.Y.Z` tag publishes them for `linux/amd64` and `linux/arm64`, tagged `X.Y.Z`. CI then smoke-tests and scans the pushed images on both platforms, and only then moves `latest` (never for a pre-release such as `v1.0.0-rc.1`). The latest release is [`v0.5.1`](https://github.com/UnPoilTefal/night-shift/releases/tag/v0.5.1).
+- Every pull request builds the three images, smoke-tests them (tools, injected version, non-root user, skills) and scans them for secrets. A `vX.Y.Z` tag publishes them for `linux/amd64` and `linux/arm64`, tagged `X.Y.Z`. CI then smoke-tests and scans the pushed images on both platforms, and only then moves `latest` (never for a pre-release such as `v1.0.0-rc.1`). The latest release is [`v0.5.1`](https://github.com/UnPoilTefal/night-shift/releases/tag/v0.5.1).
 - Renovate tracks the base images, Claude Code, `gh` and the skills.
 
 ```sh
@@ -396,7 +405,7 @@ Design documents are written in French, using the glossary's French aliases.
 - [`docs/opt-in.md`](docs/opt-in.md): the opt-in schema, its conditions, and how to add the optional zone check to a repository's CI.
 - [`docs/compose.md`](docs/compose.md): running the solo tier with Docker Compose, without a cluster.
 - [`docs/control.md`](docs/control.md): the control service and its APIs.
-- [`docs/investigate.md`](docs/investigate.md): publishing an investigation report as a ticket.
+- [`docs/investigate.md`](docs/investigate.md): investigating an alert and publishing the report as a ticket.
 - [`docs/proof.md`](docs/proof.md): replaying the barrier proof, for contributors.
 - [`GLOSSARY.md`](GLOSSARY.md): the glossary. Every term in **bold** in this README is defined there under its canonical English name, with its French alias (shown here in *italics*) used throughout the French design documents.
 - [`docs/adr/`](docs/adr/): architecture decisions, including the alternatives that were rejected.
