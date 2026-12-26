@@ -135,22 +135,50 @@ func (e Endpoint) QueryMetrics(ctx context.Context, w io.Writer, query string, l
 	if json.Unmarshal(body, &r) != nil || r.Status != "success" {
 		return fmt.Errorf("%w : la réponse n'est pas celle de l'API de Prometheus", ErrUnreachable)
 	}
-	var vector []struct {
+	lines, ok := samples(r.Data.ResultType, r.Data.Result)
+	if !ok {
+		return fmt.Errorf("%w : résultat de type %q non reconnu", ErrUnreachable, r.Data.ResultType)
+	}
+	return writeBounded(w, lines, limit)
+}
+
+// samples rend un résultat de Prometheus, une ligne par mesure : « valeur
+// étiquettes », et l'heure en plus pour une plage (up[5m]).
+func samples(kind string, result json.RawMessage) (io.Reader, bool) {
+	var lines bytes.Buffer
+	if kind == "scalar" || kind == "string" {
+		var v []any
+		if json.Unmarshal(result, &v) != nil || len(v) != 2 {
+			return nil, false
+		}
+		fmt.Fprintf(&lines, "%v\n", v[1])
+		return &lines, true
+	}
+	var series []struct {
 		Metric map[string]string `json:"metric"`
 		Value  []any             `json:"value"`
+		Values [][]any           `json:"values"`
 	}
-	if r.Data.ResultType != "vector" || json.Unmarshal(r.Data.Result, &vector) != nil {
-		return writeBounded(w, bytes.NewReader(r.Data.Result), limit)
+	if (kind != "vector" && kind != "matrix") || json.Unmarshal(result, &series) != nil {
+		return nil, false
 	}
-	var lines bytes.Buffer
-	for _, s := range vector {
+	for _, s := range series {
 		labels, err := json.Marshal(s.Metric)
-		if err != nil || len(s.Value) != 2 {
+		if err != nil {
 			continue
 		}
-		fmt.Fprintf(&lines, "%v\t%s\n", s.Value[1], labels)
+		if len(s.Value) == 2 {
+			fmt.Fprintf(&lines, "%v\t%s\n", s.Value[1], labels)
+		}
+		for _, v := range s.Values {
+			if len(v) != 2 {
+				continue
+			}
+			at, _ := v[0].(float64)
+			fmt.Fprintf(&lines, "%v\t%s\t%s\n", v[1], time.UnixMilli(int64(at*1000)).UTC().Format(time.RFC3339), labels)
+		}
 	}
-	return writeBounded(w, &lines, limit)
+	return &lines, true
 }
 
 // QueryLogs écrit les lignes d'une requête LogsQL sur la période since, au
@@ -177,7 +205,9 @@ func withBody(err error, body []byte) error {
 }
 
 // writeBounded écrit au plus limit lignes de r, sans caractère de contrôle et
-// d'au plus maxChars caractères chacune.
+// d'au plus maxChars caractères chacune. Une ligne est coupée entre deux mots :
+// le début d'un identifiant, recopié par l'agent, échapperait au contrôle de
+// la publication.
 func writeBounded(w io.Writer, r io.Reader, limit int) error {
 	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, 0, 64<<10), maxResponse+1)
@@ -193,7 +223,11 @@ func writeBounded(w io.Writer, r io.Reader, limit int) error {
 			return c
 		}, s.Text()))
 		if len(line) > maxChars {
-			line = append(line[:maxChars], []rune(" […]")...)
+			end := maxChars
+			for end > 0 && !unicode.IsSpace(line[end]) && line[end] != '"' {
+				end--
+			}
+			line = append(line[:end:end], []rune(" […]")...)
 		}
 		if _, err := fmt.Fprintln(w, string(line)); err != nil {
 			return err

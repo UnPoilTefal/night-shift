@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,9 @@ var InvestigationTools = []string{"Bash(kubectl *)", "Bash(metrics *)", "Bash(lo
 
 // Investigator fait mener une enquête à « claude -p ».
 type Investigator struct {
+	// Launcher est la commande qui lance Claude Code confiné ; elle reçoit son
+	// exécutable et ses arguments. Vide : aucun confinement.
+	Launcher []string
 	// Bin est l'exécutable de Claude Code ("claude" par défaut).
 	Bin string
 	// Dir est son dossier de travail.
@@ -153,16 +157,24 @@ func command(input json.RawMessage) string {
 	return string(input)
 }
 
-// tailBuffer garde la fin de ce qu'on lui écrit.
+// maxStderr est ce qui est cité de la fin de stderr, en caractères.
+const maxStderr = 2000
+
+// tailBuffer garde la fin de ce qu'on lui écrit : ce qui en est cité, et le
+// surplus que lit le contrôle des identifiants.
 type tailBuffer struct{ b []byte }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
-	const keep = 2000
+	keep := investigation.TailBytes(maxStderr)
 	t.b = append(t.b, p...)
-	if len(t.b) > keep {
+	if len(t.b) > 2*keep {
 		t.b = append(t.b[:0], t.b[len(t.b)-keep:]...)
 	}
 	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	return investigation.Tail(strings.TrimSpace(strings.ToValidUTF8(string(t.b), "\uFFFD")), maxStderr)
 }
 
 // Investigate implémente investigation.Investigator. À l'échéance, le groupe
@@ -171,7 +183,7 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 func (c Investigator) Investigate(ctx context.Context, q investigation.Question) investigation.Run {
 	rctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(rctx, cmp.Or(c.Bin, "claude"), // #nosec G204 -- exécutable configuré par l'opérateur, sans shell
+	argv := append(slices.Clone(c.Launcher), cmp.Or(c.Bin, "claude"),
 		"-p",
 		"--output-format", "stream-json", "--verbose",
 		"--model", c.Model,
@@ -184,6 +196,7 @@ func (c Investigator) Investigate(ctx context.Context, q investigation.Question)
 		"--no-session-persistence",
 		"--system-prompt", q.Instructions,
 	)
+	cmd := exec.CommandContext(rctx, argv[0], argv[1:]...) // #nosec G204 -- exécutables configurés par l'opérateur, sans shell
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
 	cmd.Stdin = strings.NewReader(q.Prompt)
@@ -244,7 +257,7 @@ func (c Investigator) Investigate(ctx context.Context, q investigation.Question)
 	case res != nil && res.Subtype == "error_max_turns":
 		run.Failure = fmt.Sprintf("nombre d'étapes épuisé (%d au plus) avant la conclusion", c.MaxTurns)
 	default:
-		run.Failure = failure(err, res, string(stderr.b))
+		run.Failure = failure(err, res, stderr.String())
 	}
 	return run
 }
