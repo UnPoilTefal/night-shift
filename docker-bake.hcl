@@ -9,7 +9,7 @@ variable "REGISTRY" {
 }
 
 group "default" {
-  targets = ["base", "go"]
+  targets = ["base", "go", "investigate"]
 }
 
 target "base" {
@@ -24,4 +24,11 @@ target "go" {
   dockerfile = "images/go/Dockerfile"
   contexts   = { base = "target:base" }
   tags       = ["${REGISTRY}/night-shift-go:${VERSION}"]
+}
+
+target "investigate" {
+  context    = "."
+  dockerfile = "images/investigate/Dockerfile"
+  args       = { VERSION = VERSION }
+  tags       = ["${REGISTRY}/night-shift-investigate:${VERSION}"]
 }

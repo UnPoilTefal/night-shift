@@ -1,10 +1,94 @@
-# Publishing an investigation report
+# Investigations
 
-`night-shift investigate publish` turns the Markdown report of an investigation into a ticket, or into a comment when the outage already has an open ticket. It is a trusted step that runs no model ([ADR 0015](adr/0015-enquete-publication.md)). The steps that run the agent and watch for alerts do not exist yet: today you run it by hand, with a report you got elsewhere.
+An **investigation** turns an alert into a ticket in two isolated steps ([ADR 0015](adr/0015-enquete-publication.md), [ADR 0016](adr/0016-enquete-isolee.md)):
 
-It is in `main` and in no published image yet: build it from source (`go build -o night-shift ./cmd/night-shift`).
+| Step | Command | Trusted | Runs a model | Forge token |
+|---|---|---|---|---|
+| Investigate | `night-shift investigate agent` | No | Yes, Claude Code | Never |
+| Publish | `night-shift investigate publish` | Yes | No | Yes, its own |
 
-The text it writes on the forge is in French, like the other night-shift comments.
+Nothing watches for alerts yet: you write the request yourself ([#141](https://github.com/UnPoilTefal/night-shift/issues/141)).
+
+Both steps are in `main`. The investigation image, `night-shift-investigate`, is in **no published version**: build it from source (`make images`, tag `dev`).
+
+The text written on the forge is in French, like the other night-shift comments.
+
+## Run an investigation
+
+[`examples/investigate/`](../examples/investigate/) is a Docker Compose stack with three services: `agent`, its egress `proxy`, and `publish`, a dry run by default. It needs Docker Engine 28 or later.
+
+1. **Declare the destinations** in `egress.conf`: the metrics backend (Prometheus API), the logs backend (VictoriaLogs) and the cluster API, with its exact IP address and port.
+2. **Create a read-only account** on the cluster with [`rbac.yaml`](../examples/investigate/rbac.yaml).
+3. **Write one file per credential** in `secrets/`, readable by UID 65532: `model_token`, `kube_token`, `kube_ca`, `metrics_password`, `logs_password`. Leave a file empty for a source you do not use, and remove its `--credential` line from the `publish` service: an empty credential holds every report back.
+4. **Set the cluster address** in `.env`: `NIGHT_SHIFT_KUBE_SERVER=https://192.0.2.10:6443`. The other settings are listed at the top of `compose.yaml`.
+5. **Write your instructions** in `instructions.md` (a generic set is provided).
+6. Start the stack, drop a request, publish:
+
+```sh
+make images                                  # from the repository root
+cd examples/investigate
+docker compose up --detach
+cp request.example.json request/.next && mv request/.next request/request.json
+docker compose run --rm publish              # waits for the result, then plans the ticket
+```
+
+The planned ticket is in the `publication` volume, under the path the command prints.
+
+### The request and the result
+
+| File | Written by | The agent can |
+|---|---|---|
+| `request.json` | you, the trusted side | read it only (read-only mount) |
+| `result.json` | the agent step, in its own volume | write it: it is **untrusted** |
+
+The request is [the metadata file](#the-metadata-file) of the publication, without `failure`. `publish --metadata request.json --result result.json` takes the alert keys, the time and the configuration revision **from the request only**. The result gives a report or a failure reason, and is accepted only for that very request. An agent that rewrites everything it can write still cannot choose which ticket gets its text.
+
+`--wait` (10 minutes by default) bounds the wait. A result that is still missing, unreadable, or for another request is **published as a failed investigation**: no silent error, no endless wait.
+
+`agentConfig` is **declared, not verified**: put there the revision of your instructions.
+
+Write the request in one step (`mv`, as above). The same keys, time and revision are the same investigation: it is not run twice.
+
+### One investigation per container life
+
+With `--wait`, the agent waits for a new request, investigates, writes the result and exits; Docker restarts it on a clean container (read-only root, `tmpfs`, emptied result volume). Before writing the result, it kills every other process of the container, detached ones included, so it must run as PID 1 (`init: false`) and refuses to start otherwise. It also stays up at least 11 seconds: below 10, Docker doubles the restart delay, up to one minute.
+
+If the agent or the container dies mid-way, the next life closes the request as *interrupted* and does **not** call the model again. To retry, write a request with a new time.
+
+### Caps and failures
+
+| Cap | Option | Default |
+|---|---|---|
+| Duration | `--timeout` | 5 minutes |
+| Model steps | `--max-turns` | 25 |
+
+A timeout, an exhausted step budget, a quota (429), an overloaded model (529), a killed or silent agent: each gives a ticket that says why. The report ends with the duration, the steps and cost announced by Claude Code, the commands run and the permission refusals.
+
+Before calling the model, the agent step tries each configured source. A refused or unreachable source is **named in the result by the code**, not by the model, and the investigation goes on with the others. If none answers, a failure is published and the model is not called. The cluster check is `kubectl auth whoami`: it tells that the identity is accepted, not what it may read.
+
+### Sources
+
+| Source | The agent runs | Settings of the `agent` service |
+|---|---|---|
+| Cluster | `kubectl` | `NIGHT_SHIFT_KUBE_SERVER`, `NIGHT_SHIFT_KUBE_TOKEN_FILE`, `NIGHT_SHIFT_KUBE_CA_FILE` (empty: system authorities) |
+| Metrics | `metrics '<PromQL>' [lines]` | `NIGHT_SHIFT_METRICS_URL`, `_USER`, `_PASSWORD_FILE` or `_TOKEN_FILE` |
+| Logs | `logs '<LogsQL>' [period] [lines]` | `NIGHT_SHIFT_LOGS_URL`, same suffixes |
+
+Model authentication is a subscription token (`CLAUDE_CODE_OAUTH_TOKEN_FILE`, `--auth subscription`) or an API key (`ANTHROPIC_API_KEY_FILE`, `--auth api-key`), as for the passes.
+
+## What holds the agent, and what does not
+
+- **The RBAC of the account you give it is the boundary on the cluster**, not the list of commands Claude Code is allowed to run. Give `get`, `list` and `watch`, with no `secrets`, no `exec`, no `port-forward` and no `proxy`.
+- **The proxy** is its only way out. It admits the model API, the cluster API at its exact address, and `GET` on the query path of the metrics and logs backends. It does not limit what a query reads.
+- **It holds no forge token** and refuses to start with one.
+- **The model can read the credentials it is given** (model, cluster, metrics, logs). The publication holds a report that carries one, within [the limits below](#credentials-that-must-never-be-published). Make them read-only and short-lived.
+- **The report is untrusted.** While the investigation runs, the agent can write its own result file: a result read before the end may be forged, and an agent can sabotage its own investigation (stop it, or keep the container from finishing, which `--wait` turns into a published failure). It cannot change the identity of the investigation.
+- **The result volume is not size-bounded** on disk. A full disk fails the write, and the publication reports it.
+- Container logs carry only the investigation identifier, its state and the unreachable sources: never the report.
+
+# Publishing a report
+
+`night-shift investigate publish` turns the Markdown report of an investigation into a ticket, or into a comment when the outage already has an open ticket. It can also publish a report you got elsewhere (`--report`), as below.
 
 ## Try it, without a token
 
@@ -86,9 +170,29 @@ Citation non fiable : un modèle l'a écrit à partir de données de tiers. Ne r
 
 `--forge gitlab` and `--instance` work as for the passes.
 
+With the Compose example, give the `publish` service a network and its token in a `compose.override.yaml`, and replace `--dry-run /publication/planned` by `--token-file`:
+
+```yaml
+services:
+  publish:
+    network_mode: bridge
+    command: ["night-shift", "investigate", "publish", "--repo", "owner/incidents",
+              "--metadata", "/request/request.json", "--result", "/out/result.json",
+              "--journal", "/publication/journal",
+              "--token-file", "/run/secrets/forge_token",
+              "--credential", "modele=/run/secrets/model_token",
+              "--credential", "cluster=/run/secrets/kube_token",
+              "--credential", "metriques=/run/secrets/metrics_password",
+              "--credential", "logs=/run/secrets/logs_password"]
+    secrets: [forge_token]
+secrets:
+  forge_token:
+    file: ./secrets/forge_token
+```
+
 ## The metadata file
 
-This is the contract with the step that runs the investigation. It is one JSON object; an unknown field is an error.
+This is the contract with the step that runs the investigation, which calls it the request. It is one JSON object; an unknown field is an error.
 
 | Field | Required | Content |
 |---|---|---|

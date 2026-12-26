@@ -1,0 +1,6 @@
+{
+  "alertKeys": ["PodCrashLooping/shop/api"],
+  "investigatedAt": "2026-12-26T10:00:00Z",
+  "agentConfig": "example/investigation-config@3f2c1a9",
+  "alert": "api is crash looping in namespace shop"
+}

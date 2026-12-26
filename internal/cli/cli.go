@@ -18,8 +18,8 @@ Commandes :
   publish   étape 3 : publie la série de l'agent en PR brouillon, suit la CI, prépare une relance ou rend le ticket (jeton de forge)
   weekly    issue hebdomadaire par dépôt : Résultats lus sur la forge, taux de délégation, palier (jeton de forge)
   zones     check des zones sur le diff d'une PR d'agent
-  investigate publish
-            publie le rapport d'une enquête en ticket ou en commentaire (jeton propre, sans modèle)
+  investigate
+            enquête sur une alerte : agent (lecture seule), puis publish en ticket ou en commentaire (jeton propre, sans modèle)
   control   service de contrôle hors Kubernetes : déclenche les passes, relaie les étapes, tient l'historique
 `
 

@@ -1,0 +1,84 @@
+# Surcharge de l'exemple d'enquête réservée au test de bout en bout
+# (investigate_test.go), jamais à un déploiement. Elle remplace Claude Code par
+# la doublure, et les destinations par de faux serveurs, tous sur des réseaux
+# internes : rien ne sort de la machine.
+#
+#   sources  fausses métriques (:9090) et faux logs (:9428)
+#   cluster  fausse API de cluster (:6443), à une adresse exacte
+#   model    fausse API du modèle (:443), tenue pour publique par le proxy
+#   forge    fausse forge (:443), qu'aucune règle n'admet ; avec cluster, elle
+#            répond aussi au nom double.test
+
+x-fake: &fake
+  image: ghcr.io/unpoiltefal/night-shift-investigate:${NIGHT_SHIFT_VERSION}
+  read_only: true
+  cap_drop: [ALL]
+  volumes:
+    - ${E2E_DIR}/fakes:/fakes:ro
+
+services:
+  agent:
+    command: ["night-shift", "investigate", "agent", "--wait",
+              "--request", "/request/request.json", "--result", "/out",
+              "--instructions", "/etc/investigation/instructions.md",
+              "--timeout", "20s", "--max-turns", "25",
+              "--claude", "/fake/fake-investigator"]
+    volumes:
+      - ${E2E_DIR}/request:/request:ro
+      - ${E2E_FAKE_CLAUDE}:/fake:ro
+
+  publish:
+    volumes:
+      - ${E2E_DIR}/request:/request:ro
+
+  proxy:
+    networks: [agent-net, egress-net, public-net]
+    depends_on: [sources, cluster, model, forge]
+    volumes:
+      - ${E2E_DIR}/squid.conf:/etc/squid/squid.conf:ro
+      - ${E2E_DIR}/egress.conf:/etc/squid/egress.conf:ro
+      - ${E2E_DIR}/allowlist:/etc/squid/allowlist:ro
+
+  sources:
+    <<: *fake
+    command: ["node", "/fakes/server.js", "sources"]
+    networks:
+      egress-net:
+        aliases: [prometheus.test, victorialogs.test]
+
+  cluster:
+    <<: *fake
+    command: ["node", "/fakes/server.js", "cluster"]
+    networks:
+      egress-net:
+        ipv4_address: 10.231.77.10
+        aliases: [double.test]
+
+  forge:
+    <<: *fake
+    command: ["node", "/fakes/server.js", "forge"]
+    # Le port 443 sans capacité.
+    sysctls: ["net.ipv4.ip_unprivileged_port_start=0"]
+    networks:
+      egress-net:
+        ipv4_address: 10.231.77.20
+        aliases: [forge.test, double.test]
+
+  model:
+    <<: *fake
+    command: ["node", "/fakes/server.js", "model"]
+    sysctls: ["net.ipv4.ip_unprivileged_port_start=0"]
+    networks:
+      public-net:
+        ipv4_address: 44.44.44.10
+        aliases: [model.test]
+
+networks:
+  egress-net:
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.77.0/24}]
+  public-net:
+    internal: true
+    ipam:
+      config: [{subnet: 44.44.44.0/24}]

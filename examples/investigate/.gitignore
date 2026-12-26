@@ -1,0 +1,5 @@
+# Secrets, demande et réglages locaux : jamais versionnés.
+/secrets/
+/request/*
+!/request/.gitkeep
+/.env
