@@ -92,9 +92,54 @@ jobs:
       - uses: UnPoilTefal/night-shift/actions/zone-check@<commit-sha>
 ```
 
-You may then make **Zone check** a required status check on the default branch; it is no longer an opt-in condition (ADR 0011). Keep `.github/**` in `forbiddenZones` either way: a workflow added by an agent would run as soon as its branch is pushed, before any check, and only Publication's refusal stops it.
+You may then make **Zone check** a required status check on the default branch; it is no longer an opt-in condition (ADR 0011). On a public repository, [allow `pull_request_target`](#public-repositories-allow-pull_request_target) first, or the check never runs. Keep `.github/**` in `forbiddenZones` either way: a workflow added by an agent would run as soon as its branch is pushed, before any check, and only Publication's refusal stops it.
 
 **Do not use `pull_request`**: with that trigger GitHub runs the workflow file from the PR itself, so an agent PR could replace the check with one that always passes. Never add a step that builds or runs the PR's code to this workflow either: under `pull_request_target`, that code would run with the base branch's privileges.
+
+#### Public repositories: allow `pull_request_target`
+
+GitHub [blocks `pull_request_target` in public repositories by default](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target); this default does not apply to private or internal repositories. On a public repository with no event policy allowing it, the workflow above does not start: the run ends in `startup_failure`, with no job and this annotation:
+
+> GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy.
+
+With no job, **Zone check** never reports. If it is a required status check, pull requests stay blocked waiting for it, yours and your dependency bot's included.
+
+Allow the event with a repository [Actions policy](https://docs.github.com/en/actions/concepts/about-actions-policies) that targets this workflow only. Replace `OWNER/REPO`, and the path if you named the file differently:
+
+```sh
+gh api --method POST repos/OWNER/REPO/actions/policies \
+  -H "X-GitHub-Api-Version: 2026-03-10" \
+  --input - <<'EOF'
+{
+  "name": "night-shift: allow pull_request_target",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/night-shift.yml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": { "allowed_events": ["pull_request_target"] }
+    }
+  ]
+}
+EOF
+```
+
+A fine-grained token needs the **Administration** repository permission (write) for [this endpoint](https://docs.github.com/en/rest/actions/policies). In the web interface, the same policy is created under [**Settings** → **Actions** → **Policies**](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution): name it, set it to active, target the workflow file and, under **Restrict events**, allow `pull_request_target`. Then push to an open pull request, or close and reopen it, to start a new run.
+
+This stays safe because the risk of `pull_request_target` is running a pull request's code with the base branch's privileges, and the workflow above never does: `actions/checkout` checks out the base branch, and the [zone check action](../actions/zone-check/action.yml) fetches the PR's commits as git objects without checking them out, builds night-shift from the action's own source and reads the diff. The job's token is limited to `contents: read`, and the workflow passes it no other secret.
+
+The policy targets a file path, not its content, so it stays safe only as long as that file does:
+
+- never add a step that builds or runs the PR's code;
+- `allowed_events` is an allowlist for the workflows the policy targets: if you add another trigger to this file, list it too;
+- the policy does not make `pull_request` an option: the reason above still holds.
+
+Organization and enterprise policies [layer with repository ones](https://docs.github.com/en/actions/concepts/about-actions-policies): if runs are still refused, check those too.
 
 ### On GitLab
 

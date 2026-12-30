@@ -402,7 +402,7 @@ Every host-side call to the forge goes through one small driver per forge behind
 
 Design documents are written in French, using the glossary's French aliases.
 
-- [`docs/opt-in.md`](docs/opt-in.md): the opt-in schema, its conditions, and how to add the optional zone check to a repository's CI.
+- [`docs/opt-in.md`](docs/opt-in.md): the opt-in schema, its conditions, and how to add the optional zone check to a repository's CI, including the Actions policy a public GitHub repository needs.
 - [`docs/compose.md`](docs/compose.md): running the solo tier with Docker Compose, without a cluster.
 - [`docs/control.md`](docs/control.md): the control service and its APIs.
 - [`docs/investigate.md`](docs/investigate.md): investigating an alert and publishing the report as a ticket.
